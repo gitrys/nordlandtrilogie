@@ -1005,6 +1005,29 @@ static std::vector<std::string> mod_overlap(const ModEntry &earlier, const ModEn
     return out;
 }
 
+/* Mit welchen installierten Mods koennte es Konflikte geben? Unabhaengig davon, was gerade an ist. */
+static std::string mod_possible_conflicts(const GameCatalogEntry &g, const std::string &id) {
+    const ModEntry &m = g_mods[id];
+    std::string out;
+    for (size_t i = 0; i < g.chosen_mods.size(); ++i) {
+        const std::string &other = g.chosen_mods[i].first;
+        if (other == id) continue;
+        const ModEntry &n = g_mods[other];
+        std::string what;
+        if (std::find(m.passt_nicht_zu.begin(), m.passt_nicht_zu.end(), other) != m.passt_nicht_zu.end() ||
+            std::find(n.passt_nicht_zu.begin(), n.passt_nicht_zu.end(), id) != n.passt_nicht_zu.end()) {
+            what = "geht nicht zusammen";
+        } else {
+            std::vector<std::string> o = mod_overlap(m, n);
+            if (o.empty()) o = mod_overlap(n, m);
+            if (o.empty()) continue;
+            what = o[0] + (o.size() > 1 ? " und " + std::to_string(o.size() - 1) + " weitere" : "");
+        }
+        out += (out.empty() ? "" : ", ") + mod_label(other) + " (" + what + ")";
+    }
+    return out;
+}
+
 /* Statuszeile einer Mod. level: 0 = ruhig, 1 = wird teilweise ueberstimmt, 2 = laeuft nicht */
 static std::string mod_status(const GameCatalogEntry &g, const std::string &id, int &level) {
     std::string why;
@@ -5281,7 +5304,7 @@ static std::vector<ModRow> layout_mods(const GameCatalogEntry &g) {
         ModRow row;
         row.lines = wrap_text_to_lines(g_mods[g.chosen_mods[i].first].beschreibung, EXTRAS_LIST_W - 56 - 80, FONT_13);
         row.y = y;
-        row.h = 36 + (int)row.lines.size() * 18 + 26;
+        row.h = 36 + (int)row.lines.size() * 18 + 26 + 18;
         y += row.h + 6;
         rows.push_back(row);
     }
@@ -5343,6 +5366,9 @@ static void render_mods_overlay(void) {
         for (size_t l = 0; l < rows[i].lines.size(); ++l) {
             draw_text(EXTRAS_LIST_X + 42, y + 32 + (int)l * 18, rows[i].lines[l].c_str(), 0xFF9AA3B2u, FONT_13, false);
         }
+        std::string possible = mod_possible_conflicts(g, m.id);
+        possible = possible.empty() ? "Mögliche Konflikte: keine" : "Mögliche Konflikte: " + possible;
+        draw_text(EXTRAS_LIST_X + 42, y + rows[i].h - 43, clip_text_px_right(possible, EXTRAS_LIST_W - 56, FONT_13).c_str(), 0xFF8A94A6u, FONT_13, false);
         draw_text(EXTRAS_LIST_X + 42, y + rows[i].h - 25, clip_text_px_right(status, EXTRAS_LIST_W - 56, FONT_13).c_str(),
                   level == 2 ? 0xFFFF9090u : level == 1 ? 0xFFE3A63Au : on ? 0xFF6CCB8Bu : 0xFF6F7A8Du, FONT_13, false);
         SDL_Rect up = mod_arrow_rect(rows[i], false), down = mod_arrow_rect(rows[i], true);
