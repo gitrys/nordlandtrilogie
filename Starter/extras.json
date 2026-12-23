@@ -26,6 +26,14 @@
       "schalter": "DSA_EXTRA_HELDENBILDER"
     },
     {
+      "id": "speichern_ohne_ap",
+      "spiel": "schicksalsklinge",
+      "art": "haken",
+      "name": "Speichern ohne AP-Verlust",
+      "beschreibung": "Im Original verliert jeder Held einen Abenteuerpunkt, wenn du außerhalb eines Tempels speicherst. Mit Haken kostet Speichern überall nichts, und der Hinweis im Speicherfenster entfällt.",
+      "schalter": "DSA_EXTRA_SPEICHERN_OHNE_AP"
+    },
+    {
       "id": "effekte_lautstaerke",
       "spiel": "schicksalsklinge",
       "art": "auswahl",
