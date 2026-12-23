@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "extras": [
+    {
+      "id": "klick_sofort",
+      "spiel": "schicksalsklinge",
+      "art": "haken",
+      "name": "Nach Mausklick nicht warten",
+      "beschreibung": "Nach jedem Linksklick wartet das Spiel sonst einen Moment auf einen möglichen Doppelklick. Mit Haken reagiert es sofort. Der Doppelklick auf ein Heldenbild öffnet weiterhin den Charakterbogen.",
+      "schalter": "DSA_EXTRA_KLICK_SOFORT"
+    },
+    {
+      "id": "klickton_aus",
+      "spiel": "schicksalsklinge",
+      "art": "haken",
+      "name": "Klickton ausschalten",
+      "beschreibung": "Der Klickton bei Mausklicks bleibt stumm. Alle anderen Geräusche und die Musik sind weiter zu hören.",
+      "schalter": "DSA_EXTRA_KLICKTON_AUS"
+    },
+    {
+      "id": "heldenbilder",
+      "spiel": "schicksalsklinge",
+      "art": "haken",
+      "name": "Heldenbilder mit einem Klick bedienen",
+      "beschreibung": "Ein Linksklick auf ein Heldenbild öffnet sofort den Charakterbogen, ein Rechtsklick verschiebt den Helden. Beim Händler wählt der Linksklick wie bisher den Helden aus.",
+      "schalter": "DSA_EXTRA_HELDENBILDER"
+    },
+    {
+      "id": "effekte_lautstaerke",
+      "spiel": "schicksalsklinge",
+      "art": "auswahl",
+      "name": "Lautstärke der Soundeffekte",
+      "beschreibung": "Macht nur die Geräusche leiser, die Musik bleibt gleich laut.",
+      "schalter": "DSA_EXTRA_EFFEKTE_LAUTSTAERKE",
+      "werte": [
+        { "wert": "100", "name": "100 %" },
+        { "wert": "75", "name": "75 %" },
+        { "wert": "50", "name": "50 %" },
+        { "wert": "25", "name": "25 %" },
+        { "wert": "10", "name": "10 %" }
+      ]
+    }
+  ]
+}

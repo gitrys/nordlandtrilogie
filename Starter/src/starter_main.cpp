@@ -24,10 +24,12 @@
 #include "zip_extract.h"
 
 #include <ctype.h>
+#include <algorithm>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -294,6 +296,7 @@ struct GameCatalogEntry {
     bool        chosen_wsad = true;
     bool        chosen_drehen;      /* Fluessig drehen (Schicksalsklinge), Standard: true -> DSA_DREHEN=1/0 */
     bool        chosen_vollbild;
+    std::map<std::string, std::string> chosen_extras;  /* id aus extras.json -> Wert, nur was vom Standard abweicht */
     std::string custom_spielpfad;
     std::string custom_port_ordner;
 
@@ -330,6 +333,41 @@ struct GameCatalogEntry {
 static std::vector<GameCatalogEntry> g_games;
 static int g_selected_game = 0;
 
+/* Optionale Extras aus extras.json: Der Starter uebergibt beim Windows-Start die Umgebungsvariable "schalter",
+ * das Spiel fragt sie ab. Ein neues Extra braucht hier keinen neuen Code. Es gibt drei Arten:
+ *   haken    Wert 1 (an) oder 0 (aus, Standard)
+ *   auswahl  einer der "werte", der erste ist der Standard. "braucht" nennt die id eines Pfad-Extras,
+ *            ohne dessen Dateien der Wert nicht waehlbar ist
+ *   pfad     Ordner, in dem alle "dateien" liegen muessen, oder mit "endung" eine einzelne Datei.
+ *            Ohne Auswahl gilt "standardpfad" neben der Spiel-EXE, die Variable bleibt dann leer */
+enum ExtraArt { EXTRA_HAKEN, EXTRA_AUSWAHL, EXTRA_PFAD };
+
+struct ExtraWert {
+    std::string wert;
+    std::string name;
+    std::string braucht;
+};
+
+struct ExtraDatei {
+    std::string name;
+    int         groesse;       /* Bytes, 0 = beliebig */
+};
+
+struct ExtraEntry {
+    std::string id;
+    std::string spiel;         /* id aus spiele.json */
+    std::string name;
+    std::string beschreibung;
+    std::string schalter;      /* immer DSA_EXTRA_... */
+    ExtraArt    art = EXTRA_HAKEN;
+    std::vector<ExtraWert>  werte;
+    std::vector<ExtraDatei> dateien;
+    std::string endung;        /* z. B. "sf2" */
+    std::string standardpfad;
+};
+
+static std::vector<ExtraEntry> g_extras;
+
 enum ScreenMode {
     SCREEN_SELECT_GAME = 0,
     SCREEN_SETTINGS    = 1
@@ -352,6 +390,9 @@ static std::string g_modal_line2;
 static std::string g_modal_line3;
 static std::string g_modal_line4;
 static bool        g_help_active      = false;
+static bool        g_extras_active    = false;
+static int         g_extras_focus     = 0;
+static int         g_extras_scroll    = 0;
 static bool        g_fp_active        = false;
 static int         g_fp_game_idx      = 0;
 static std::string g_status_msg;
@@ -633,6 +674,205 @@ static bool load_spiele_json(const std::string &json_path) {
     return !g_games.empty();
 }
 
+static bool is_valid_extra(const ExtraEntry &x) {
+    static const std::string prefix = "DSA_EXTRA_";
+    if (x.id.empty() || x.spiel.empty() || x.name.empty()) return false;
+    for (size_t i = 0; i < x.id.size(); ++i) {
+        unsigned char c = (unsigned char)x.id[i];
+        if (!(isalnum(c) || c == '_')) return false;
+    }
+    /* Der feste Anfang verhindert, dass ein Eintrag andere Einstellungen ueberschreibt */
+    if (x.schalter.size() <= prefix.size() || x.schalter.compare(0, prefix.size(), prefix) != 0) return false;
+    for (size_t i = 0; i < x.schalter.size(); ++i) {
+        unsigned char c = (unsigned char)x.schalter[i];
+        if (!(isupper(c) || isdigit(c) || c == '_')) return false;
+    }
+    return x.art != EXTRA_AUSWAHL || !x.werte.empty();
+}
+
+/* Liest ein JSON-Objekt mit Texten und Zahlen, alles andere darin wird uebergangen */
+static std::map<std::string, std::string> parse_flat_json_object(const char *&p) {
+    std::map<std::string, std::string> out;
+    ++p;
+    while (*p) {
+        skip_ws(p);
+        if (*p == '}') { ++p; break; }
+        std::string key = parse_json_string(p);
+        skip_ws(p);
+        if (*p == ':') ++p;
+        skip_ws(p);
+        if (*p == '"') out[key] = parse_json_string(p);
+        else if (isdigit((unsigned char)*p)) out[key] = std::to_string(parse_json_int(p));
+        else skip_json_value(p);
+        skip_ws(p);
+        if (*p == ',') ++p;
+    }
+    return out;
+}
+
+static std::vector<std::map<std::string, std::string> > parse_flat_json_array(const char *&p) {
+    std::vector<std::map<std::string, std::string> > out;
+    ++p;
+    while (*p) {
+        skip_ws(p);
+        if (*p == ']') { ++p; break; }
+        if (*p == '{') out.push_back(parse_flat_json_object(p));
+        else skip_json_value(p);
+        skip_ws(p);
+        if (*p == ',') ++p;
+    }
+    return out;
+}
+
+static ExtraEntry parse_extra_object(const char *&p) {
+    ExtraEntry x;
+    std::string art = "haken";
+    ++p;
+    while (*p) {
+        skip_ws(p);
+        if (*p == '}') { ++p; break; }
+        std::string key = parse_json_string(p);
+        skip_ws(p);
+        if (*p == ':') ++p;
+        skip_ws(p);
+        if (*p == '[' && (key == "werte" || key == "dateien")) {
+            std::vector<std::map<std::string, std::string> > list = parse_flat_json_array(p);
+            for (size_t i = 0; i < list.size(); ++i) {
+                std::map<std::string, std::string> &o = list[i];
+                if (key == "werte") x.werte.push_back({o["wert"], o["name"], o["braucht"]});
+                else x.dateien.push_back({o["name"], atoi(o["groesse"].c_str())});
+            }
+        }
+        else if (*p != '"') skip_json_value(p);
+        else if (key == "id") x.id = parse_json_string(p);
+        else if (key == "spiel") x.spiel = parse_json_string(p);
+        else if (key == "art") art = parse_json_string(p);
+        else if (key == "name") x.name = parse_json_string(p);
+        else if (key == "beschreibung") x.beschreibung = parse_json_string(p);
+        else if (key == "schalter") x.schalter = parse_json_string(p);
+        else if (key == "endung") x.endung = parse_json_string(p);
+        else if (key == "standardpfad") x.standardpfad = parse_json_string(p);
+        else skip_json_value(p);
+        skip_ws(p);
+        if (*p == ',') ++p;
+    }
+    if (art == "auswahl") x.art = EXTRA_AUSWAHL;
+    else if (art == "pfad") x.art = EXTRA_PFAD;
+    else if (art != "haken") x.id.clear();   /* unbekannte Art: Eintrag weglassen */
+    return x;
+}
+
+/* Fehlt extras.json oder ist sie unbrauchbar, gibt es keine Extras und der Starter laeuft wie bisher. */
+static void load_extras_json(const std::string &json_path) {
+    g_extras.clear();
+    FILE *fp = fopen(utf8_to_win1252(json_path).c_str(), "rb");
+    if (!fp) return;
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz <= 0 || sz > 1024 * 1024) {
+        fclose(fp);
+        return;
+    }
+    std::string content((size_t)sz, '\0');
+    content.resize(fread(&content[0], 1, (size_t)sz, fp));
+    fclose(fp);
+
+    size_t key_pos = content.find("\"extras\"");
+    if (key_pos == std::string::npos) return;
+    const char *p = content.c_str() + key_pos + strlen("\"extras\"");
+    skip_ws(p);
+    if (*p == ':') ++p;
+    skip_ws(p);
+    if (*p != '[') return;
+    ++p;
+    while (*p) {
+        skip_ws(p);
+        if (*p != '{') break;
+        ExtraEntry x = parse_extra_object(p);
+        if (is_valid_extra(x)) g_extras.push_back(x);
+        skip_ws(p);
+        if (*p == ',') ++p;
+    }
+}
+
+static std::vector<int> extras_for_game(const GameCatalogEntry &g) {
+    std::vector<int> idx;
+    for (size_t i = 0; i < g_extras.size(); ++i) {
+        if (_stricmp(g_extras[i].spiel.c_str(), g.id.c_str()) == 0) idx.push_back((int)i);
+    }
+    return idx;
+}
+
+static std::string extra_default(const ExtraEntry &x) {
+    if (x.art == EXTRA_HAKEN) return "0";
+    return x.art == EXTRA_AUSWAHL ? x.werte[0].wert : "";
+}
+
+static std::string extra_value(const GameCatalogEntry &g, const ExtraEntry &x) {
+    std::map<std::string, std::string>::const_iterator it = g.chosen_extras.find(x.id);
+    if (it == g.chosen_extras.end()) return extra_default(x);
+    if (x.art == EXTRA_HAKEN) return it->second == "1" ? "1" : "0";
+    if (x.art == EXTRA_AUSWAHL) {
+        for (size_t i = 0; i < x.werte.size(); ++i) if (x.werte[i].wert == it->second) return it->second;
+        return extra_default(x);
+    }
+    return it->second;
+}
+
+static void set_extra_value(GameCatalogEntry &g, const ExtraEntry &x, const std::string &value) {
+    if (value == extra_default(x)) g.chosen_extras.erase(x.id);
+    else g.chosen_extras[x.id] = value;
+}
+
+/* Liegen am gewaehlten Pfad (oder am Standardpfad) die noetigen Dateien? out_text sagt, was gefunden wurde oder fehlt. */
+static bool check_extra_path(const GameCatalogEntry &g, const ExtraEntry &x, std::string &out_text) {
+    std::string path = extra_value(g, x);
+    bool chosen = !path.empty();
+    if (!chosen) {
+        if (x.standardpfad.empty()) {
+            out_text = "Noch nichts gewählt";
+            return false;
+        }
+        path = join_path(g.resolved_port_dir, x.standardpfad);
+    }
+    std::string where = chosen ? "" : " (" + x.standardpfad + " neben der Spiel-EXE)";
+    if (!x.endung.empty()) {
+        bool ok = file_exists_win(path);
+        out_text = (ok ? "Datei gefunden" : "Datei fehlt") + where;
+        return ok;
+    }
+    if (!dir_exists_win(path)) {
+        out_text = "Ordner fehlt" + where;
+        return false;
+    }
+    for (size_t i = 0; i < x.dateien.size(); ++i) {
+        std::string file = join_path(path, x.dateien[i].name);
+        if (!file_exists_win(file)) {
+            out_text = x.dateien[i].name + " fehlt" + where;
+            return false;
+        }
+        if (x.dateien[i].groesse > 0 && file_size_win(file) != x.dateien[i].groesse) {
+            out_text = x.dateien[i].name + " hat die falsche Größe" + where;
+            return false;
+        }
+    }
+    out_text = (x.dateien.empty() ? "Ordner gefunden" : "Alle Dateien gefunden") + where;
+    return true;
+}
+
+static bool is_extra_wert_available(const GameCatalogEntry &g, const ExtraWert &w) {
+    if (w.braucht.empty()) return true;
+    std::string text;
+    for (size_t i = 0; i < g_extras.size(); ++i) {
+        const ExtraEntry &x = g_extras[i];
+        if (x.id == w.braucht && x.art == EXTRA_PFAD && _stricmp(x.spiel.c_str(), g.id.c_str()) == 0) {
+            return check_extra_path(g, x, text);
+        }
+    }
+    return false;
+}
+
 /* =========================================================================
  * 5. Einstellungen lesen & speichern (einstellungen.ini) inkl. Sprache & Fenster
  * ========================================================================= */
@@ -733,6 +973,7 @@ static void load_einstellungen_ini(void) {
                         }
                     }
                     else if (_stricmp(k.c_str(), "port_ordner") == 0) g.custom_port_ordner = v;
+                    else if (k.compare(0, 6, "extra_") == 0 && !v.empty()) g.chosen_extras[k.substr(6)] = v;
                 }
             }
         }
@@ -785,6 +1026,9 @@ static void write_one_ini(const std::string &ini_path) {
             fprintf(fp, "drehen=%d\n", g.chosen_drehen ? 1 : 0);
             fprintf(fp, "cue=%s\n", g.chosen_cue.c_str());
             fprintf(fp, "musik=%s\nwsad=%d\n", g.chosen_musik.c_str(), g.chosen_wsad ? 1 : 0);
+        }
+        for (std::map<std::string, std::string>::const_iterator it = g.chosen_extras.begin(); it != g.chosen_extras.end(); ++it) {
+            fprintf(fp, "extra_%s=%s\n", it->first.c_str(), it->second.c_str());
         }
         if (!g.custom_spielpfad.empty() && g.custom_spielpfad != "-" &&
             _stricmp(g.custom_spielpfad.c_str(), "keiner") != 0 &&
@@ -3645,28 +3889,45 @@ static void render_screen_select_game(void) {
 static const char *const music_modes[] = {"cd", "gm", "off"};
 static const int music_x = 202, music_y = 540, music_step = 116, music_width = 108;
 
-static void select_cue(GameCatalogEntry &g) {
+static std::string pick_file_dialog(const wchar_t *filter) {
     wchar_t file[MAX_PATH] = {};
     OPENFILENAMEW dialog = {};
     dialog.lStructSize = sizeof(dialog);
     dialog.hwndOwner = GetActiveWindow();
-    dialog.lpstrFilter = L"CD-Image (*.cue)\0*.cue\0";
+    dialog.lpstrFilter = filter;
     dialog.lpstrFile = file;
     dialog.nMaxFile = MAX_PATH;
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
     char path[1024];
     if (GetOpenFileNameW(&dialog) &&
         WideCharToMultiByte(CP_UTF8, 0, file, -1, path, sizeof(path), NULL, NULL)) {
+        return path;
+    }
+    return "";
+}
+
+static void select_cue(GameCatalogEntry &g) {
+    std::string path = pick_file_dialog(L"CD-Image (*.cue)\0*.cue\0");
+    if (!path.empty()) {
         g.chosen_cue = path;
         g.chosen_musik = "cd";
         save_einstellungen_ini();
     }
 }
 
+static SDL_Rect extras_button_rect(const GameCatalogEntry &g) {
+    SDL_Rect r;
+    r.x = (g.teil == 1) ? 550 : 816;
+    r.y = (g.teil == 1) ? 514 : 500;
+    r.w = (g.teil == 1) ? 190 : 194;
+    r.h = (g.teil == 1) ? 22 : 26;
+    return r;
+}
+
 static void render_screen_settings(void) {
     if (g_selected_game < 0 || g_selected_game >= (int)g_games.size()) return;
     const GameCatalogEntry &g = g_games[g_selected_game];
-    bool bg_hover = (!g_help_active && !g_modal_active);
+    bool bg_hover = (!g_help_active && !g_modal_active && !g_extras_active);
     std::string active_tooltip;
 
     char sub_buf[200];
@@ -3817,6 +4078,22 @@ static void render_screen_settings(void) {
         draw_checkbox_16(764, 519, g.chosen_drehen, hov_dr_set, dim_dr_set);
         draw_text(786, 519, L("Flüssig drehen [R]", "Smooth turns [R]"), dim_dr_set ? 0xFF636C7Eu : 0xFFE6E9EFu, FONT_13, false);
         if (hov_dr_set) active_tooltip = "Weicher 90°-Schwenk für Windows und DOSBox ab Wichtige Fixes.";
+    }
+
+    std::vector<int> extras = extras_for_game(g);
+    int extras_on = 0;
+    for (size_t i = 0; i < extras.size(); ++i) {
+        const ExtraEntry &x = g_extras[extras[i]];
+        if (x.art != EXTRA_PFAD && extra_value(g, x) != extra_default(x)) ++extras_on;
+    }
+    char extras_lbl[64];
+    if (extras_on > 0) snprintf(extras_lbl, sizeof(extras_lbl), "Extras \xE2\x80\xA6 (%d an) [E]", extras_on);
+    else snprintf(extras_lbl, sizeof(extras_lbl), "Extras \xE2\x80\xA6 [E]");
+    SDL_Rect ex = extras_button_rect(g);
+    draw_button(ex.x, ex.y, ex.w, ex.h, extras_lbl, extras_on > 0, !extras.empty(), false, bg_hover, FONT_13);
+    if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, ex.x, ex.y, ex.w, ex.h)) {
+        active_tooltip = extras.empty() ? "Für dieses Spiel gibt es noch keine Extras."
+                                        : "Kleine Zusätze einzeln ankreuzen, unabhängig von der Fix-Stufe (nur Windows)";
     }
 
     /* Untere Aktionsleiste mit allen drei Wegen */
@@ -4498,6 +4775,231 @@ static int draw_plain_detail_box(int bx, int by, int bw, const std::string &text
         ty += line_h;
     }
     return bh;
+}
+
+static void darken_framebuffer(int keep_factor_256);
+static std::string browse_for_gamedir_dialog(const std::string &prompt_title);
+
+/* =========================================================================
+ * 8c. Fenster "Extras": scrollbare Liste mit Haken aus extras.json
+ * ========================================================================= */
+static const int EXTRAS_W = 720, EXTRAS_H = 540;
+static const int EXTRAS_X = (SCREEN_W - EXTRAS_W) / 2, EXTRAS_Y = (SCREEN_H - EXTRAS_H) / 2;
+static const int EXTRAS_LIST_X = EXTRAS_X + 22, EXTRAS_LIST_Y = EXTRAS_Y + 88;
+static const int EXTRAS_LIST_W = EXTRAS_W - 56, EXTRAS_LIST_H = EXTRAS_H - 88 - 66;
+static const int EXTRAS_CLOSE_W = 180, EXTRAS_CLOSE_H = 34;
+static const int EXTRAS_CLOSE_X = EXTRAS_X + EXTRAS_W - 22 - EXTRAS_CLOSE_W;
+static const int EXTRAS_CLOSE_Y = EXTRAS_Y + EXTRAS_H - 50;
+
+struct ExtraRow {
+    int extra;                        /* Index in g_extras */
+    int y, h;                         /* relativ zum Listenanfang, ohne Scrollen */
+    int control_y;                    /* Knoepfe von Auswahl und Pfad, relativ zu y */
+    std::vector<std::string> lines;   /* umbrochene Beschreibung */
+};
+
+static std::vector<ExtraRow> layout_extras(const GameCatalogEntry &g) {
+    std::vector<ExtraRow> rows;
+    std::vector<int> idx = extras_for_game(g);
+    int y = 0;
+    for (size_t i = 0; i < idx.size(); ++i) {
+        ExtraRow row;
+        row.extra = idx[i];
+        row.lines = wrap_text_to_lines(g_extras[idx[i]].beschreibung, EXTRAS_LIST_W - 56, FONT_13);
+        row.y = y;
+        row.control_y = 36 + (int)row.lines.size() * 18;
+        row.h = row.control_y + 4;
+        if (g_extras[idx[i]].art == EXTRA_AUSWAHL) row.h += 34;
+        if (g_extras[idx[i]].art == EXTRA_PFAD)    row.h += 56;
+        y += row.h + 6;
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+/* Knopfflaechen innerhalb einer Zeile, Zeichnen und Klicken benutzen dieselben Werte */
+static SDL_Rect extra_wert_rect(const ExtraEntry &x, const ExtraRow &row, int wert) {
+    int n = (int)x.werte.size();
+    int step = (EXTRAS_LIST_W - 56 + 8) / n;
+    SDL_Rect r;
+    r.x = EXTRAS_LIST_X + 42 + wert * step;
+    r.y = EXTRAS_LIST_Y + row.y - g_extras_scroll + row.control_y;
+    r.w = step - 8;
+    r.h = 28;
+    return r;
+}
+
+static SDL_Rect extra_pfad_rect(const ExtraRow &row, bool loeschen) {
+    SDL_Rect r;
+    r.x = EXTRAS_LIST_X + EXTRAS_LIST_W - (loeschen ? 46 : 142);
+    r.y = EXTRAS_LIST_Y + row.y - g_extras_scroll + row.control_y;
+    r.w = loeschen ? 32 : 90;
+    r.h = 28;
+    return r;
+}
+
+static int extras_content_height(const std::vector<ExtraRow> &rows) {
+    return rows.empty() ? 0 : rows.back().y + rows.back().h;
+}
+
+static void clamp_extras_scroll(const std::vector<ExtraRow> &rows) {
+    int max_sc = extras_content_height(rows) - EXTRAS_LIST_H;
+    if (g_extras_scroll > max_sc) g_extras_scroll = max_sc;
+    if (g_extras_scroll < 0) g_extras_scroll = 0;
+}
+
+static void open_extras_window(void) {
+    if (extras_for_game(g_games[g_selected_game]).empty()) return;
+    g_extras_active = true;
+    g_extras_focus  = 0;
+    g_extras_scroll = 0;
+}
+
+static void render_extras_overlay(void) {
+    const GameCatalogEntry &g = g_games[g_selected_game];
+    std::vector<ExtraRow> rows = layout_extras(g);
+    clamp_extras_scroll(rows);
+
+    darken_framebuffer(105);
+    fill_rect(EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H, 0xFF181F2Du);
+    draw_border_1px(EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H, 0xFF5AA9E6u);
+    draw_text(EXTRAS_X + 22, EXTRAS_Y + 14, (g.name + " \xE2\x80\x93 Extras").c_str(), 0xFFE3A63Au, FONT_23_BOLD, false);
+    draw_text(EXTRAS_X + 22, EXTRAS_Y + 54, "Gelten bei »Spielen (Windows)« mit jeder Fix-Stufe. Was du nicht änderst, bleibt wie im Original.",
+              0xFF9AA3B2u, FONT_13, false);
+
+    set_clip_rect(EXTRAS_LIST_X, EXTRAS_LIST_Y, EXTRAS_LIST_W, EXTRAS_LIST_H);
+    bool in_list = point_in_rect(g_mouse_x, g_mouse_y, EXTRAS_LIST_X, EXTRAS_LIST_Y, EXTRAS_LIST_W, EXTRAS_LIST_H);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const ExtraEntry &x = g_extras[rows[i].extra];
+        int y = EXTRAS_LIST_Y + rows[i].y - g_extras_scroll;
+        bool hov = in_list && point_in_rect(g_mouse_x, g_mouse_y, EXTRAS_LIST_X, y, EXTRAS_LIST_W, rows[i].h);
+        fill_rect(EXTRAS_LIST_X, y, EXTRAS_LIST_W, rows[i].h, hov ? 0xFF283248u : 0xFF1F2738u);
+        draw_border_1px(EXTRAS_LIST_X, y, EXTRAS_LIST_W, rows[i].h, (int)i == g_extras_focus ? 0xFF4A5568u : 0xFF263042u);
+        std::string value = extra_value(g, x);
+        if (x.art == EXTRA_HAKEN) draw_checkbox_16(EXTRAS_LIST_X + 14, y + 11, value == "1", hov);
+        draw_text(EXTRAS_LIST_X + 42, y + 9, x.name.c_str(), 0xFFE6E9EFu, FONT_15_SEMI, false);
+        for (size_t l = 0; l < rows[i].lines.size(); ++l) {
+            draw_text(EXTRAS_LIST_X + 42, y + 32 + (int)l * 18, rows[i].lines[l].c_str(), 0xFF9AA3B2u, FONT_13, false);
+        }
+        if (x.art == EXTRA_AUSWAHL) {
+            for (size_t w = 0; w < x.werte.size(); ++w) {
+                SDL_Rect b = extra_wert_rect(x, rows[i], (int)w);
+                draw_button(b.x, b.y, b.w, b.h, x.werte[w].name.c_str(), value == x.werte[w].wert,
+                            is_extra_wert_available(g, x.werte[w]), false, in_list, FONT_13);
+            }
+        } else if (x.art == EXTRA_PFAD) {
+            SDL_Rect b = extra_pfad_rect(rows[i], false), c = extra_pfad_rect(rows[i], true);
+            int box_x = EXTRAS_LIST_X + 42, box_w = b.x - 8 - box_x;
+            std::string status;
+            bool ok = check_extra_path(g, x, status);
+            fill_rect(box_x, b.y, box_w, b.h, 0xFF10151Fu);
+            draw_border_1px(box_x, b.y, box_w, b.h, ok ? 0xFF4CAF72u : 0xFF8E4A50u);
+            draw_text(box_x + 10, b.y + 6, value.empty() ? "Standard" : clip_text_px_left(value, box_w - 20, FONT_13).c_str(),
+                      value.empty() ? 0xFF8A94A6u : 0xFFE6E9EFu, FONT_13, false);
+            draw_button(b.x, b.y, b.w, b.h, x.endung.empty() ? "Ordner …" : "Datei …", false, true, false, in_list, FONT_13);
+            draw_button(c.x, c.y, c.w, c.h, "×", false, !value.empty(), false, in_list, FONT_15);
+            draw_status_badge(box_x, b.y + 34, ok);
+            draw_text(box_x + 22, b.y + 33, status.c_str(), ok ? 0xFF9AA3B2u : 0xFFFF9090u, FONT_13, false);
+        }
+    }
+    reset_clip_rect();
+
+    int content_h = extras_content_height(rows);
+    if (content_h > EXTRAS_LIST_H) {
+        int sb_x = EXTRAS_X + EXTRAS_W - 24;
+        int thumb_h = EXTRAS_LIST_H * EXTRAS_LIST_H / content_h;
+        if (thumb_h < 28) thumb_h = 28;
+        int thumb_y = EXTRAS_LIST_Y + g_extras_scroll * (EXTRAS_LIST_H - thumb_h) / (content_h - EXTRAS_LIST_H);
+        fill_rect(sb_x, EXTRAS_LIST_Y, 8, EXTRAS_LIST_H, 0xFF121722u);
+        fill_rect(sb_x, thumb_y, 8, thumb_h, 0xFF3A475Cu);
+    }
+
+    draw_text(EXTRAS_X + 22, EXTRAS_CLOSE_Y + 9, "[↑/↓] wählen  ·  [Leertaste] ändern  ·  Mausrad blättert", 0xFF8A94A6u, FONT_12, false);
+    draw_button(EXTRAS_CLOSE_X, EXTRAS_CLOSE_Y, EXTRAS_CLOSE_W, EXTRAS_CLOSE_H, "Fertig (Enter)", false, true, true, true, FONT_14);
+}
+
+static std::string pick_extra_path(const ExtraEntry &x) {
+    if (x.endung.empty()) return browse_for_gamedir_dialog(x.name + ":");
+    std::wstring ext(x.endung.begin(), x.endung.end());
+    std::wstring filter = L"*." + ext + std::wstring(1, L'\0') + L"*." + ext + std::wstring(1, L'\0');
+    return pick_file_dialog(filter.c_str());
+}
+
+static void change_extra(const ExtraEntry &x, const std::string &value) {
+    set_extra_value(g_games[g_selected_game], x, value);
+    save_einstellungen_ini();
+}
+
+/* Leertaste: Haken umschalten, naechster waehlbarer Wert oder Pfad auswaehlen */
+static void step_extra(const ExtraEntry &x) {
+    const GameCatalogEntry &g = g_games[g_selected_game];
+    std::string value = extra_value(g, x);
+    if (x.art == EXTRA_HAKEN) {
+        change_extra(x, value == "1" ? "0" : "1");
+    } else if (x.art == EXTRA_PFAD) {
+        std::string path = pick_extra_path(x);
+        if (!path.empty()) change_extra(x, path);
+    } else {
+        size_t n = x.werte.size(), cur = 0;
+        while (cur < n && x.werte[cur].wert != value) ++cur;
+        for (size_t k = 1; k < n; ++k) {
+            const ExtraWert &w = x.werte[(cur + k) % n];
+            if (is_extra_wert_available(g, w)) {
+                change_extra(x, w.wert);
+                return;
+            }
+        }
+    }
+}
+
+static void handle_extras_click(int mx, int my) {
+    if (!point_in_rect(mx, my, EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H) ||
+        point_in_rect(mx, my, EXTRAS_CLOSE_X, EXTRAS_CLOSE_Y, EXTRAS_CLOSE_W, EXTRAS_CLOSE_H)) {
+        g_extras_active = false;
+        return;
+    }
+    if (!point_in_rect(mx, my, EXTRAS_LIST_X, EXTRAS_LIST_Y, EXTRAS_LIST_W, EXTRAS_LIST_H)) return;
+    const GameCatalogEntry &g = g_games[g_selected_game];
+    std::vector<ExtraRow> rows = layout_extras(g);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const ExtraEntry &x = g_extras[rows[i].extra];
+        if (!point_in_rect(mx, my, EXTRAS_LIST_X, EXTRAS_LIST_Y + rows[i].y - g_extras_scroll, EXTRAS_LIST_W, rows[i].h)) continue;
+        g_extras_focus = (int)i;
+        if (x.art == EXTRA_HAKEN) {
+            step_extra(x);
+        } else if (x.art == EXTRA_PFAD) {
+            SDL_Rect b = extra_pfad_rect(rows[i], false), c = extra_pfad_rect(rows[i], true);
+            if (point_in_rect(mx, my, b.x, b.y, b.w, b.h)) step_extra(x);
+            else if (point_in_rect(mx, my, c.x, c.y, c.w, c.h)) change_extra(x, "");
+        } else {
+            for (size_t w = 0; w < x.werte.size(); ++w) {
+                SDL_Rect b = extra_wert_rect(x, rows[i], (int)w);
+                if (point_in_rect(mx, my, b.x, b.y, b.w, b.h) && is_extra_wert_available(g, x.werte[w])) {
+                    change_extra(x, x.werte[w].wert);
+                }
+            }
+        }
+        return;
+    }
+}
+
+static void handle_extras_wheel(int wheel_y) {
+    g_extras_scroll -= wheel_y * 44;
+    clamp_extras_scroll(layout_extras(g_games[g_selected_game]));
+}
+
+static void handle_extras_keydown(int vk, char ch) {
+    std::vector<ExtraRow> rows = layout_extras(g_games[g_selected_game]);
+    if (vk == VK_ESCAPE || vk == VK_RETURN || ch == 'E') {
+        g_extras_active = false;
+    } else if (vk == VK_SPACE) {
+        if (g_extras_focus < (int)rows.size()) step_extra(g_extras[rows[g_extras_focus].extra]);
+    } else if ((vk == VK_UP && g_extras_focus > 0) || (vk == VK_DOWN && g_extras_focus + 1 < (int)rows.size())) {
+        g_extras_focus += (vk == VK_DOWN) ? 1 : -1;
+        const ExtraRow &r = rows[g_extras_focus];
+        if (r.y < g_extras_scroll) g_extras_scroll = r.y;
+        if (r.y + r.h > g_extras_scroll + EXTRAS_LIST_H) g_extras_scroll = r.y + r.h - EXTRAS_LIST_H;
+    }
 }
 
 static void darken_framebuffer(int keep_factor_256) {
@@ -5289,6 +5791,8 @@ static void render_frame(void) {
         render_help_overlay();
     } else if (g_modal_active) {
         render_modal_dialog();
+    } else if (g_extras_active) {
+        render_extras_overlay();
     }
     present_framebuffer();
 }
@@ -6243,6 +6747,14 @@ static int launch_selected_game(
     } else {
         _putenv(("DSA_DREHEN=" + s_initial_env_drehen).c_str());
     }
+    std::vector<int> extras = extras_for_game(g);
+    std::vector<std::string> extras_env_before;
+    for (size_t i = 0; i < extras.size(); ++i) {
+        const ExtraEntry &x = g_extras[extras[i]];
+        const char *v = getenv(x.schalter.c_str());
+        extras_env_before.push_back(v ? v : "");
+        _putenv((x.schalter + "=" + utf8_to_win1252(extra_value(g, x))).c_str());
+    }
     if (wait_for_exit && timeout_ms > 0) {
         char wd_buf[64];
         snprintf(wd_buf, sizeof(wd_buf), "DSA_WATCHDOG_MS=%lu", (unsigned long)timeout_ms);
@@ -6317,6 +6829,9 @@ static int launch_selected_game(
         _putenv(("DSA_CUE=" + s_initial_env_cue).c_str());
         _putenv(("DSA_MUSIC=" + s_initial_env_musik).c_str());
         _putenv(("DSA_WSAD=" + s_initial_env_wsad).c_str());
+    }
+    for (size_t i = 0; i < extras.size(); ++i) {
+        _putenv((g_extras[extras[i]].schalter + "=" + extras_env_before[i]).c_str());
     }
     _putenv("DSA_WATCHDOG_MS=");
     _putenv("RIVA_WATCHDOG_MS=");
@@ -6397,6 +6912,10 @@ static int launch_selected_game(
         if (g.teil == 1) {
             fprintf(lfp, "drehen=%d\n", g.chosen_drehen ? 1 : 0);
             fprintf(lfp, "musik=%s\nwsad=%d\n", g.chosen_musik.c_str(), g.chosen_wsad ? 1 : 0);
+        }
+        for (size_t i = 0; i < extras.size(); ++i) {
+            const ExtraEntry &x = g_extras[extras[i]];
+            fprintf(lfp, "extra_%s=%s\n", x.id.c_str(), extra_value(g, x).c_str());
         }
         fprintf(lfp, "pid=%lu\n", (unsigned long)pi.dwProcessId);
         fprintf(lfp, "probenlog_pid=%lu\n", (unsigned long)plog_pid);
@@ -7389,6 +7908,10 @@ static void handle_mouse_click(int mx, int my, bool &running) {
         handle_fanpatch_click(mx, my);
         return;
     }
+    if (g_extras_active && !g_help_active && !g_modal_active) {
+        handle_extras_click(mx, my);
+        return;
+    }
 
     /* Header-Knopf "Hilfe (F1)" */
     if (point_in_rect(mx, my, HDR_HELP_X, HDR_HELP_Y, HDR_HELP_W, HDR_HELP_H)) {
@@ -7761,6 +8284,12 @@ static void handle_mouse_click(int mx, int my, bool &running) {
             return;
         }
 
+        SDL_Rect ex = extras_button_rect(g);
+        if (point_in_rect(mx, my, ex.x, ex.y, ex.w, ex.h)) {
+            open_extras_window();
+            return;
+        }
+
         /* Fusszeile: "< Übersicht (Esc)" */
         if (point_in_rect(mx, my, 24, 594, 180, 36)) {
             g_screen = SCREEN_SELECT_GAME;
@@ -7805,6 +8334,10 @@ static void handle_keydown(const SDL_KeyboardEvent &kev, bool &running) {
 
     if (g_fp_active) {
         handle_fanpatch_keydown(kev);
+        return;
+    }
+    if (g_extras_active && !g_help_active && !g_modal_active) {
+        handle_extras_keydown(vk, ch);
         return;
     }
 
@@ -8138,6 +8671,10 @@ static void handle_keydown(const SDL_KeyboardEvent &kev, bool &running) {
             save_einstellungen_ini();
             return;
         }
+        if (ch == 'E') {
+            open_extras_window();
+            return;
+        }
         if (ch == 'O') {
             g_settings_row = 5;
             std::string picked = browse_for_gamedir_dialog(L("Spielordner wählen:", "Select game folder:"));
@@ -8232,6 +8769,10 @@ int main(int argc, char **argv) {
         g_games.push_back(s1);
     }
 
+    std::string extras_json = join_path(g_data_dir, "extras.json");
+    if (!file_exists_win(extras_json)) extras_json = join_path(g_starter_dir, "extras.json");
+    load_extras_json(extras_json);
+
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--no-auto-gog") == 0) {
             g_disable_gog_autoscan = true;
@@ -8313,6 +8854,15 @@ int main(int argc, char **argv) {
             g_screen = SCREEN_SETTINGS;
         } else if (a == "--show-help" || a == "--hilfe") {
             g_help_active = true;
+        } else if (a == "--show-extras") {
+            g_screen = SCREEN_SETTINGS;
+            open_extras_window();
+        } else if (strncmp(a.c_str(), "--extra-", 8) == 0 && a.find('=') != std::string::npos) {
+            size_t eq = a.find('=');
+            for (size_t k = 0; k < g_extras.size(); ++k) {
+                if (g_extras[k].id != a.substr(8, eq - 8)) continue;
+                for (auto &game : g_games) if (game.id == g_extras[k].spiel) set_extra_value(game, g_extras[k], a.substr(eq + 1));
+            }
         } else if (strncmp(a.c_str(), "--open-anzeige=", 15) == 0) {
             std::string ov = a.substr(15);
             if (ov == "1" || ov == "2" || ov == "3") {
@@ -8637,7 +9187,8 @@ int main(int argc, char **argv) {
             } else if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
                 handle_fanpatch_mouseup();
             } else if (ev.type == SDL_MOUSEWHEEL) {
-                handle_fanpatch_wheel(ev.wheel.y);
+                if (g_extras_active && !g_help_active && !g_modal_active) handle_extras_wheel(ev.wheel.y);
+                else handle_fanpatch_wheel(ev.wheel.y);
             } else if (ev.type == SDL_KEYDOWN) {
                 handle_keydown(ev.key, running);
             }
