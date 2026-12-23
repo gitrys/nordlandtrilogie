@@ -6,7 +6,7 @@
       "spiel": "schicksalsklinge",
       "art": "haken",
       "name": "Nach Mausklick nicht warten",
-      "beschreibung": "Nach jedem Linksklick wartet das Spiel sonst einen Moment auf einen möglichen Doppelklick. Mit Haken reagiert es sofort. Der Doppelklick auf ein Heldenbild öffnet weiterhin den Charakterbogen.",
+      "beschreibung": "Nach jedem Linksklick wartet das Spiel sonst einen Moment auf einen möglichen Doppelklick. Mit Haken reagiert es sofort. Nur auf den Heldenbildern wartet es weiter, weil dort der Doppelklick den Charakterbogen öffnet.",
       "schalter": "DSA_EXTRA_KLICK_SOFORT"
     },
     {
