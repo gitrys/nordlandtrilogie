@@ -299,7 +299,7 @@ struct GameCatalogEntry {
     bool        chosen_drehen;      /* Fluessig drehen (Schicksalsklinge), Standard: true -> DSA_DREHEN=1/0 */
     bool        chosen_vollbild;
     std::map<std::string, std::string> chosen_extras;  /* id aus extras.json -> Wert, nur was vom Standard abweicht */
-    std::vector<std::pair<std::string, bool> > chosen_mods;  /* Ordnername -> aktiv, in Ladereihenfolge */
+    std::vector<std::pair<std::string, bool> > chosen_mods;  /* Ordnername -> aktiv, die obere gewinnt */
     std::string custom_spielpfad;
     std::string custom_port_ordner;
 
@@ -806,7 +806,7 @@ static void load_extras_json(const std::string &json_path) {
  *   dateien\COMPASS       ersetzt die ganze Datei aus SCHICK.DAT
  *   texte\TEXT.LTX.txt    ersetzt einzelne Texte, je Zeile "Nummer = neuer Text"
  *   "schalter"            schaltet Code ein, der schon im Spiel steckt (nur DSA_EXTRA_...)
- * Geladen wird von oben nach unten, bei Ueberschneidungen gewinnt die untere Mod. Das Mischen macht das Spiel selbst
+ * Bei Ueberschneidungen gewinnt die obere Mod der Liste, geladen wird deshalb von unten nach oben. Das Mischen macht das Spiel selbst
  * (dsa_mods.h), der Starter uebergibt nur DSA_MODS und DSA_MODS_DIR und sagt vorher, wer gewinnt. */
 struct ModEntry {
     std::string id, name, version, autor, beschreibung;
@@ -983,10 +983,11 @@ static bool is_mod_allowed(const GameCatalogEntry &g, const std::string &id, std
     return true;
 }
 
+/* Aktive Mods in Ladereihenfolge: die unterste zuerst, die oberste zuletzt, denn im Spiel gewinnt die spaetere. */
 static std::vector<std::string> mods_to_load(const GameCatalogEntry &g) {
     std::vector<std::string> ids;
     std::string why;
-    for (size_t i = 0; i < g.chosen_mods.size(); ++i) {
+    for (size_t i = g.chosen_mods.size(); i-- > 0; ) {
         const std::string &id = g.chosen_mods[i].first;
         if (g.chosen_mods[i].second && g_mods.count(id) && is_mod_allowed(g, id, why)) ids.push_back(id);
     }
@@ -1044,7 +1045,7 @@ static std::string mod_status(const GameCatalogEntry &g, const std::string &id, 
         std::string what = o[0] + (o.size() > 1 ? " und " + std::to_string(o.size() - 1) + " weitere" : "");
         if (i > me) {
             level = 1;
-            return "Überschneidung bei " + what + ": " + mod_label(ids[i]) + " steht weiter unten und gewinnt";
+            return "Überschneidung bei " + what + ": " + mod_label(ids[i]) + " steht weiter oben und gewinnt";
         }
         if (wins.empty()) wins = "Aktiv, gewinnt bei " + what + " gegen " + mod_label(ids[i]);
     }
@@ -1230,7 +1231,7 @@ static void load_einstellungen_ini(void) {
                     else if (_stricmp(k.c_str(), "port_ordner") == 0) g.custom_port_ordner = v;
                     else if (k.compare(0, 6, "extra_") == 0 && !v.empty()) g.chosen_extras[k.substr(6)] = v;
                     else if (g.teil == 1 && k == "mods") {
-                        /* mods=+aktiv;-inaktiv in Ladereihenfolge */
+                        /* mods=+aktiv;-inaktiv wie in der Liste, die erste gewinnt */
                         g.chosen_mods.clear();
                         std::istringstream list(v);
                         std::string item;
@@ -5344,7 +5345,7 @@ static void render_mods_overlay(void) {
     fill_rect(EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H, 0xFF181F2Du);
     draw_border_1px(EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H, 0xFF5AA9E6u);
     draw_text(EXTRAS_X + 22, EXTRAS_Y + 14, (g.name + " \xE2\x80\x93 Mods").c_str(), 0xFFE3A63Au, FONT_23_BOLD, false);
-    draw_text(EXTRAS_X + 22, EXTRAS_Y + 54, "Geladen wird von oben nach unten. Ändern zwei Mods dasselbe, gewinnt die untere.",
+    draw_text(EXTRAS_X + 22, EXTRAS_Y + 54, "Ändern zwei Mods dasselbe, gewinnt die obere. Mit den Pfeilen sortierst du um.",
               0xFF9AA3B2u, FONT_13, false);
 
     set_clip_rect(EXTRAS_LIST_X, EXTRAS_LIST_Y, EXTRAS_LIST_W, EXTRAS_LIST_H);
