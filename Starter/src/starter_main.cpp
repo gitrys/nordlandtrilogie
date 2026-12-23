@@ -3253,14 +3253,14 @@ static void draw_alpha_mask(int x0, int y0, int w, int h, const uint8_t *mask, u
     int dw = sx_px(x0 + w) - ox, dh = sy_px(y0 + h) - oy;
     for (int dy = 0; dy < dh; ++dy) {
         int py = oy + dy;
-        if ((unsigned)py >= (unsigned)g_fb_h) continue;
+        if (py < g_clip_y0 || py >= g_clip_y1) continue;
         uint32_t *row = &g_fb[py * g_fb_w];
         int v  = mask_src_pos(dy, dh, h);
         const uint8_t *m0 = mask + (v >> 8) * w;
         const uint8_t *m1 = ((v >> 8) + 1 < h) ? m0 + w : m0;
         for (int dx = 0; dx < dw; ++dx) {
             int px = ox + dx;
-            if ((unsigned)px >= (unsigned)g_fb_w) continue;
+            if (px < g_clip_x0 || px >= g_clip_x1) continue;
             int u  = mask_src_pos(dx, dw, w);
             int c0 = u >> 8, c1 = (c0 + 1 < w) ? c0 + 1 : c0;
             int fu = u & 255, fv = v & 255;
