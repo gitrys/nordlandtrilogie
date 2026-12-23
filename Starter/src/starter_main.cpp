@@ -291,6 +291,7 @@ struct GameCatalogEntry {
     bool        chosen_intro;
     std::string chosen_musik = "cd";
     std::string chosen_cue;
+    bool        chosen_schiffsmusik = true; /* MUSIC/SHIP.MID auf Schiffsreisen, falls vorhanden -> DSA_SCHIFFSMUSIK=1/0 */
     bool        chosen_wsad = true;
     bool        chosen_drehen;      /* Fluessig drehen (Schicksalsklinge), Standard: true -> DSA_DREHEN=1/0 */
     bool        chosen_vollbild;
@@ -721,7 +722,8 @@ static void load_einstellungen_ini(void) {
                     else if (g.teil == 1 && k == "cue") g.chosen_cue = v;
                     else if (g.teil == 1 && _stricmp(k.c_str(), "musik") == 0) {
                         if (v == "cd" || v == "gm" || v == "off") g.chosen_musik = v;
-                    } else if (g.teil == 1 && _stricmp(k.c_str(), "wsad") == 0) g.chosen_wsad = (v != "0");
+                    } else if (g.teil == 1 && _stricmp(k.c_str(), "schiffsmusik") == 0) g.chosen_schiffsmusik = (v != "0");
+                    else if (g.teil == 1 && _stricmp(k.c_str(), "wsad") == 0) g.chosen_wsad = (v != "0");
                     else if (_stricmp(k.c_str(), "drehen") == 0 || _stricmp(k.c_str(), "fluessig_drehen") == 0) g.chosen_drehen = (v == "1" || _stricmp(v.c_str(), "true") == 0 || _stricmp(v.c_str(), "ja") == 0);
                     else if (_stricmp(k.c_str(), "vollbild") == 0) {
                         g.chosen_vollbild = (v == "1" || _stricmp(v.c_str(), "true") == 0 || _stricmp(v.c_str(), "ja") == 0);
@@ -784,6 +786,7 @@ static void write_one_ini(const std::string &ini_path) {
         if (g.teil == 1) {
             fprintf(fp, "drehen=%d\n", g.chosen_drehen ? 1 : 0);
             fprintf(fp, "cue=%s\n", g.chosen_cue.c_str());
+            fprintf(fp, "schiffsmusik=%d\n", g.chosen_schiffsmusik ? 1 : 0);
             fprintf(fp, "musik=%s\nwsad=%d\n", g.chosen_musik.c_str(), g.chosen_wsad ? 1 : 0);
         }
         if (!g.custom_spielpfad.empty() && g.custom_spielpfad != "-" &&
@@ -3645,6 +3648,18 @@ static void render_screen_select_game(void) {
 static const char *const music_modes[] = {"cd", "gm", "off"};
 static const int music_x = 202, music_y = 540, music_step = 116, music_width = 108;
 
+/* Unterauswahl bei "Synth / GM": Musik auf Schiffsreisen. Das Stueck liegt nicht
+ * bei, der Spieler legt es selbst als MUSIC/SHIP.MID in den Spielordner. */
+static const int ship_x = 550, ship_step = 104, ship_width = 100;
+
+static bool has_ship_music(const GameCatalogEntry &g) {
+    return !g.resolved_gamedir.empty() && file_exists_win(join_path(join_path(g.resolved_gamedir, "MUSIC"), "SHIP.MID"));
+}
+
+static bool can_choose_ship_music(const GameCatalogEntry &g) {
+    return g.chosen_stufe == STUFE_ALLES && has_ship_music(g);
+}
+
 static void select_cue(GameCatalogEntry &g) {
     wchar_t file[MAX_PATH] = {};
     OPENFILENAMEW dialog = {};
@@ -3798,15 +3813,34 @@ static void render_screen_settings(void) {
         if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, music_x, music_y, 3 * music_step, 32))
             active_tooltip = L("CD-Audio sucht je Titel zuerst OGG, dann CUE/BIN. Fehlt beides, spielt der Synth.",
                                "CD audio tries OGG, then CUE/BIN, then synth for each track.");
-        bool has_cue = !g.chosen_cue.empty();
-        draw_button(550, music_y, 148, 32, has_cue ? L("CUE ändern …", "Change CUE …") : L("CUE wählen …", "Select CUE …"),
-                    has_cue, true, false, bg_hover, FONT_14);
-        draw_button(704, music_y, 36, 32, "×", false, has_cue, false, bg_hover, FONT_15);
-        if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, 550, music_y, 148, 32))
-            active_tooltip = has_cue ? clip_text_px_left(g.chosen_cue, 680, FONT_14)
-                                     : L("CUE-Datei des eigenen CD-Images wählen", "Select a CUE file for your CD image");
-        if (has_cue && bg_hover && point_in_rect(g_mouse_x, g_mouse_y, 704, music_y, 36, 32))
-            active_tooltip = L("CUE-Auswahl aufheben. Die Dateien bleiben erhalten.", "Forget CUE selection. Files are kept.");
+        if (g.chosen_musik == "gm") {
+            bool can_ship = can_choose_ship_music(g);
+            bool ship_on = can_ship && g.chosen_schiffsmusik;
+            draw_text(ship_x, music_y - 20, L("Musik auf Schiffsreisen:", "Music on sea voyages:"), 0xFFE6E9EFu, FONT_13, false);
+            draw_button(ship_x, music_y, ship_width, 32, L("Händlermusik", "Merchant"), !ship_on, true, false, bg_hover, FONT_14);
+            draw_button(ship_x + ship_step, music_y, ship_width, 32, "Ship Voyage", ship_on, can_ship, false, bg_hover, FONT_14);
+            if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, ship_x, music_y, ship_width, 32))
+                active_tooltip = L("Auf Schiffsreisen spielt wie im Original die Musik des Händlers.",
+                                   "Sea voyages use the merchant's music, as in the original.");
+            if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, ship_x + ship_step, music_y, ship_width, 32))
+                active_tooltip = !has_ship_music(g)
+                    ? L("Dafür die eigene Datei SHIP.MID in den Ordner MUSIC des Spielordners legen.",
+                        "Put your own SHIP.MID into the MUSIC folder of the game folder.")
+                    : (g.chosen_stufe != STUFE_ALLES
+                        ? L("Nur mit „Alle Fixes“ verfügbar.", "Only available with \"All Fixes\".")
+                        : L("Auf Schiffsreisen spielt MUSIC\\SHIP.MID aus dem Spielordner.",
+                            "Sea voyages play MUSIC\\SHIP.MID from the game folder."));
+        } else {
+            bool has_cue = !g.chosen_cue.empty();
+            draw_button(550, music_y, 148, 32, has_cue ? L("CUE ändern …", "Change CUE …") : L("CUE wählen …", "Select CUE …"),
+                        has_cue, true, false, bg_hover, FONT_14);
+            draw_button(704, music_y, 36, 32, "×", false, has_cue, false, bg_hover, FONT_15);
+            if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, 550, music_y, 148, 32))
+                active_tooltip = has_cue ? clip_text_px_left(g.chosen_cue, 680, FONT_14)
+                                         : L("CUE-Datei des eigenen CD-Images wählen", "Select a CUE file for your CD image");
+            if (has_cue && bg_hover && point_in_rect(g_mouse_x, g_mouse_y, 704, music_y, 36, 32))
+                active_tooltip = L("CUE-Auswahl aufheben. Die Dateien bleiben erhalten.", "Forget CUE selection. Files are kept.");
+        }
         bool hov_wsad = bg_hover && point_in_rect(g_mouse_x, g_mouse_y, 764, 544, 244, 26);
         draw_checkbox_16(764, 549, g.chosen_wsad, hov_wsad, false);
         draw_text(786, 549, L("WSAD zum Bewegen [W]", "WSAD movement [W]"), 0xFFE6E9EFu, FONT_13, false);
@@ -6179,7 +6213,7 @@ static int launch_selected_game(
     static std::string s_initial_env_skalierung;
     static std::string s_initial_env_fullscreen;
     static std::string s_initial_env_probenlog;
-    static std::string s_initial_env_musik, s_initial_env_wsad, s_initial_env_cue;
+    static std::string s_initial_env_musik, s_initial_env_wsad, s_initial_env_cue, s_initial_env_schiff;
     static std::string s_initial_env_drehen;
     if (!s_initial_env_captured) {
         const char *v;
@@ -6196,6 +6230,7 @@ static int launch_selected_game(
         if ((v = getenv("DSA_CUE")) != NULL) s_initial_env_cue = v;
         if ((v = getenv("DSA_MUSIC")) != NULL) s_initial_env_musik = v;
         if ((v = getenv("DSA_WSAD")) != NULL) s_initial_env_wsad = v;
+        if ((v = getenv("DSA_SCHIFFSMUSIK")) != NULL) s_initial_env_schiff = v;
         if ((v = getenv("DSA_DREHEN")) != NULL && v[0])         s_initial_env_drehen     = v;
         s_initial_env_captured = true;
     }
@@ -6239,6 +6274,7 @@ static int launch_selected_game(
         _putenv(("DSA_CUE=" + g.chosen_cue).c_str());
         _putenv(("DSA_MUSIC=" + g.chosen_musik).c_str());
         _putenv(g.chosen_wsad ? "DSA_WSAD=1" : "DSA_WSAD=0");
+        _putenv(g.chosen_schiffsmusik ? "DSA_SCHIFFSMUSIK=1" : "DSA_SCHIFFSMUSIK=0");
         _putenv(g.chosen_drehen ? "DSA_DREHEN=1" : "DSA_DREHEN=0");
     } else {
         _putenv(("DSA_DREHEN=" + s_initial_env_drehen).c_str());
@@ -6317,6 +6353,7 @@ static int launch_selected_game(
         _putenv(("DSA_CUE=" + s_initial_env_cue).c_str());
         _putenv(("DSA_MUSIC=" + s_initial_env_musik).c_str());
         _putenv(("DSA_WSAD=" + s_initial_env_wsad).c_str());
+        _putenv(("DSA_SCHIFFSMUSIK=" + s_initial_env_schiff).c_str());
     }
     _putenv("DSA_WATCHDOG_MS=");
     _putenv("RIVA_WATCHDOG_MS=");
@@ -6396,6 +6433,7 @@ static int launch_selected_game(
         fprintf(lfp, "intro=%d\n", g.chosen_intro ? 1 : 0);
         if (g.teil == 1) {
             fprintf(lfp, "drehen=%d\n", g.chosen_drehen ? 1 : 0);
+            fprintf(lfp, "schiffsmusik=%d\n", g.chosen_schiffsmusik ? 1 : 0);
             fprintf(lfp, "musik=%s\nwsad=%d\n", g.chosen_musik.c_str(), g.chosen_wsad ? 1 : 0);
         }
         fprintf(lfp, "pid=%lu\n", (unsigned long)pi.dwProcessId);
@@ -7738,11 +7776,20 @@ static void handle_mouse_click(int mx, int my, bool &running) {
                     return;
                 }
             }
-            if (point_in_rect(mx, my, 550, music_y, 148, 32)) {
+            if (g.chosen_musik == "gm") {
+                for (int i = 0; i < 2; ++i) {
+                    if (!point_in_rect(mx, my, ship_x + i * ship_step, music_y, ship_width, 32)) continue;
+                    if (can_choose_ship_music(g)) {
+                        g.chosen_schiffsmusik = i == 1;
+                        save_einstellungen_ini();
+                    }
+                    return;
+                }
+            } else if (point_in_rect(mx, my, 550, music_y, 148, 32)) {
                 select_cue(g);
                 return;
             }
-            if (point_in_rect(mx, my, 704, music_y, 36, 32)) {
+            if (g.chosen_musik != "gm" && point_in_rect(mx, my, 704, music_y, 36, 32)) {
                 g.chosen_cue.clear();
                 save_einstellungen_ini();
                 return;
@@ -8396,6 +8443,8 @@ int main(int argc, char **argv) {
             for (auto &game : g_games) if (game.teil == 1) game.chosen_cue = a.substr(6);
         } else if (a == "--musik=cd" || a == "--musik=gm" || a == "--musik=off") {
             for (auto &game : g_games) if (game.teil == 1) game.chosen_musik = a.substr(8);
+        } else if (a == "--schiffsmusik=1" || a == "--schiffsmusik=0") {
+            for (auto &game : g_games) if (game.teil == 1) game.chosen_schiffsmusik = a.back() == '1';
         } else if (a == "--wsad=1" || a == "--wsad=0") {
             for (auto &game : g_games) if (game.teil == 1) game.chosen_wsad = a.back() == '1';
         } else if (strncmp(a.c_str(), "--drehen=", 9) == 0) {
