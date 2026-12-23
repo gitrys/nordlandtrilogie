@@ -39,6 +39,14 @@
         { "wert": "25", "name": "25 %" },
         { "wert": "10", "name": "10 %" }
       ]
+    },
+    {
+      "id": "minimap",
+      "spiel": "schicksalsklinge",
+      "art": "haken",
+      "name": "Minimap in eigenem Fenster",
+      "beschreibung": "Zeichnet die Karte von Städten und Dungeons beim Laufen in einem eigenen Fenster mit. Wie auf der Karte im Spiel erscheinen nur Felder, an denen die Gruppe schon war. Zeigt die Maus auf ein Feld, steht darunter, was es ist. F9 blendet das Fenster aus und wieder ein.",
+      "schalter": "DSA_EXTRA_MINIMAP"
     }
   ]
 }
