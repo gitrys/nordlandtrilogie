@@ -34,6 +34,14 @@
       "schalter": "DSA_EXTRA_SPEICHERN_OHNE_AP"
     },
     {
+      "id": "mehr_spielstaende",
+      "spiel": "schicksalsklinge",
+      "art": "haken",
+      "name": "Mehr Spielstände (50 statt 5)",
+      "beschreibung": "Beim Laden und Speichern gibt es fünf Seiten mit je zehn Plätzen. Die bisherigen fünf Spielstände bleiben, wie sie sind. Die neuen liegen im Spielordner unter „Weitere_Spielstaende“ und sind nur mit diesem Haken zu sehen.",
+      "schalter": "DSA_EXTRA_MEHR_SPIELSTAENDE"
+    },
+    {
       "id": "effekte_lautstaerke",
       "spiel": "schicksalsklinge",
       "art": "auswahl",
