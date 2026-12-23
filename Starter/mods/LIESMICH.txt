@@ -64,7 +64,10 @@ Nur in stadt_schritt:
   zeige("Text")  frage("Text?")  waehle("Text", {"A", "B"})  gib_gegenstand(nummer, anzahl)
 
 Vergleichen: talent == TALENT.KLETTERN, eigenschaft == EIGENSCHAFT.KK
-Was in der Tabelle speicher steht, merkt sich der Spielstand (Datei NAME.MOD neben NAME.GAM).
+Was in der Tabelle speicher steht, landet beim Speichern in einer eigenen Datei NAME.MOD neben NAME.GAM.
+Der Spielstand selbst behält sein Format und lässt sich auch ohne Mods laden, zum Beispiel mit "Original".
+Was ein Skript im Spiel verändert hat (Abenteuerpunkte, Lebenspunkte, Geld, Gegenstände), bleibt aber im Spielstand,
+auch wenn die Mod später aus ist.
 
 Ein Fehler im Skript schaltet nur diese Mod ab, bis das Spiel neu gestartet wird. Der Grund steht in
 protokoll.txt. Dort landet auch, was du mit protokoll(...) schreibst, gleiche Zeilen aber nur einmal.
