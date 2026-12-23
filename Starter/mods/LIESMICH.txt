@@ -7,6 +7,7 @@ An, aus und die Reihenfolge stellst du im Starter unter "Mods ..." ein.
     mod.json                 Name und Beschreibung (muss da sein)
     texte\TEXT.LTX.txt       einzelne Texte ändern, je Zeile: Nummer = neuer Text
     dateien\COMPASS          eine ganze Datei aus SCHICK.DAT ersetzen
+    skript.lua               Spielregeln ändern, siehe unten
 
 mod.json:
   {
@@ -28,3 +29,44 @@ Regeln:
 - Keine Originaldateien weitergeben, nur selbst Gemachtes.
 
 Was beim letzten Start geladen oder abgelehnt wurde, steht in protokoll.txt.
+
+
+Skripte (skript.lua)
+
+Skripte sind in Lua geschrieben und laufen mit "Wichtige Fixes" und "Alle Fixes", nicht mit "Original".
+Ein Skript meldet mit bei(...) eine Funktion an. Das Spiel ruft sie auf, wenn das Ereignis eintritt:
+
+  bei("abenteuerpunkte", function(held, punkte)
+    return punkte * 2
+  end)
+
+Die zurückgegebene Zahl gilt. Ohne return bleibt alles, wie es war.
+Ändern mehrere Mods dieselbe Regel, rechnen sie nacheinander, die unterste zuerst. Die oberste hat das letzte Wort.
+
+Ereignisse:
+  abenteuerpunkte     held, punkte              ein Held bekommt Abenteuerpunkte
+  held_schaden        held, schaden             ein Held verliert Lebenspunkte (Kampf, Fallen, Hunger ...)
+  gegner_schaden      gegner, schaden           ein Gegner verliert Lebenspunkte, gegner = Nummer der Gegnerart
+  talentprobe         held, talent, zuschlag    größerer Zuschlag = schwerer. Nicht für Nahkampftalente
+  eigenschaftsprobe   held, eigenschaft, zuschlag
+  zauberprobe         held, zauber, zuschlag    zauber = Nummer des Zaubers
+  stadt_schritt       (nichts)                  die Gruppe ist in einer Stadt ein Feld weitergegangen
+
+Ein Held:
+  held.name  held.stufe  held.ap  held.le  held.le_max  held.ae  held.ae_max
+  held.MU  held.KL  held.CH  held.FF  held.GE  held.IN  held.KK
+  held:schade(3)  held:heile(3)  held:gib_ap(10)
+  held:talent(TALENT.KLETTERN)  held:probe(TALENT.KLETTERN, 2)  held:hat(gegenstand)
+
+Befehle in jedem Ereignis:
+  wuerfel(20)  gruppe()  geld()  gib_geld(50)  ort()  protokoll("Text")
+Nur in stadt_schritt:
+  zeige("Text")  frage("Text?")  waehle("Text", {"A", "B"})  gib_gegenstand(nummer, anzahl)
+
+Vergleichen: talent == TALENT.KLETTERN, eigenschaft == EIGENSCHAFT.KK
+Was in der Tabelle speicher steht, merkt sich der Spielstand (Datei NAME.MOD neben NAME.GAM).
+
+Ein Fehler im Skript schaltet nur diese Mod ab, bis das Spiel neu gestartet wird. Der Grund steht in
+protokoll.txt. Dort landet auch, was du mit protokoll(...) schreibst, gleiche Zeilen aber nur einmal.
+Skripte können keine Dateien lesen oder schreiben und keine Programme starten.
+Vorlagen zum Abschauen: doppelte_ap, milde_regeln, wuerfelspieler.

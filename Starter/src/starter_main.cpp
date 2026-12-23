@@ -805,6 +805,7 @@ static void load_extras_json(const std::string &json_path) {
 /* Mods (Probefassung): jeder Ordner mods\<id> mit einer mod.json ist eine Mod, vorerst nur fuer die Schicksalsklinge.
  *   dateien\COMPASS       ersetzt die ganze Datei aus SCHICK.DAT
  *   texte\TEXT.LTX.txt    ersetzt einzelne Texte, je Zeile "Nummer = neuer Text"
+ *   skript.lua            Lua-Skript, laeuft im Spiel in den Stufen Wichtig und Alles
  *   "schalter"            schaltet Code ein, der schon im Spiel steckt (nur DSA_EXTRA_...)
  * Bei Ueberschneidungen gewinnt die obere Mod der Liste, geladen wird deshalb von unten nach oben. Das Mischen macht das Spiel selbst
  * (dsa_mods.h), der Starter uebergibt nur DSA_MODS und DSA_MODS_DIR und sagt vorher, wer gewinnt. */
@@ -815,6 +816,9 @@ struct ModEntry {
     std::map<std::string, std::string> schalter;
     std::set<std::string> dateien;                /* "COMPASS" */
     std::set<std::string> einzeln;                /* "TEXT.LTX Nr. 5", "DSA_EXTRA_..." */
+    bool skript;                                  /* skript.lua ist da */
+    std::set<std::string> regeln;                 /* Regeln, die das Skript aendert: "Talentproben" */
+    ModEntry() : skript(false) {}
 };
 
 static std::map<std::string, ModEntry> g_mods;    /* id -> Mod */
@@ -856,6 +860,27 @@ static std::vector<std::string> list_dir_win(const std::string &dir, bool want_d
 static std::string upper_ascii(std::string s) {
     for (size_t i = 0; i < s.size(); ++i) s[i] = (char)toupper((unsigned char)s[i]);
     return s;
+}
+
+/* Sucht im Skript nach bei("ereignis" und merkt sich, welche Regeln es aendert. Kommentarzeilen zaehlen nicht. */
+static void find_script_rules(const std::string &text, std::set<std::string> &regeln) {
+    static const char *const namen[][2] = {
+        { "abenteuerpunkte", "Abenteuerpunkte" }, { "held_schaden", "Schaden an Helden" }, { "gegner_schaden", "Schaden an Gegnern" },
+        { "talentprobe", "Talentproben" }, { "eigenschaftsprobe", "Eigenschaftsproben" }, { "zauberprobe", "Zauberproben" }
+    };
+    for (size_t pos = 0; (pos = text.find("bei", pos)) != std::string::npos; pos += 3) {
+        if (pos > 0 && (isalnum((unsigned char)text[pos - 1]) || text[pos - 1] == '_')) continue;
+        size_t line = text.rfind('\n', pos);
+        line = (line == std::string::npos) ? 0 : line + 1;
+        if (text.substr(line, pos - line).find("--") != std::string::npos) continue;
+        size_t q = text.find_first_not_of(" \t(", pos + 3);
+        if (q == std::string::npos || (text[q] != '"' && text[q] != '\'')) continue;
+        size_t end = text.find(text[q], q + 1);
+        if (end == std::string::npos) continue;
+        for (size_t i = 0; i < sizeof(namen) / sizeof(namen[0]); ++i) {
+            if (text.compare(q + 1, end - q - 1, namen[i][0]) == 0) regeln.insert(namen[i][1]);
+        }
+    }
 }
 
 static bool load_mod(const std::string &dir, ModEntry &m) {
@@ -925,6 +950,9 @@ static bool load_mod(const std::string &dir, ModEntry &m) {
             if (*rest == '=') m.einzeln.insert(name + " Nr. " + std::to_string(nr));
         }
     }
+    std::string script;
+    m.skript = read_small_file(join_path(dir, "skript.lua"), script);
+    find_script_rules(script, m.regeln);
     return true;
 }
 
@@ -1021,6 +1049,9 @@ static std::string mod_possible_conflicts(const GameCatalogEntry &g, const std::
         } else {
             std::vector<std::string> o = mod_overlap(m, n);
             if (o.empty()) o = mod_overlap(n, m);
+            for (std::set<std::string>::const_iterator it = m.regeln.begin(); it != m.regeln.end(); ++it) {
+                if (n.regeln.count(*it)) o.push_back(*it);
+            }
             if (o.empty()) continue;
             what = o[0] + (o.size() > 1 ? " und " + std::to_string(o.size() - 1) + " weitere" : "");
         }
@@ -1048,6 +1079,18 @@ static std::string mod_status(const GameCatalogEntry &g, const std::string &id, 
             return "Überschneidung bei " + what + ": " + mod_label(ids[i]) + " steht weiter oben und gewinnt";
         }
         if (wins.empty()) wins = "Aktiv, gewinnt bei " + what + " gegen " + mod_label(ids[i]);
+    }
+    if (g_mods[id].skript && g.chosen_stufe == STUFE_ORIG) {
+        level = 1;
+        return "Das Skript läuft nicht mit »Original«, nur mit »Wichtige Fixes« und »Alle Fixes«";
+    }
+    /* Skripte ueberstimmen sich nicht, sie rechnen nacheinander */
+    for (size_t i = 0; i < ids.size() && wins.empty(); ++i) {
+        if (i == me) continue;
+        const std::set<std::string> &a = g_mods[id].regeln, &b = g_mods[ids[i]].regeln;
+        for (std::set<std::string>::const_iterator it = a.begin(); it != a.end(); ++it) {
+            if (b.count(*it)) return "Aktiv, ändert " + *it + " zusammen mit " + mod_label(ids[i]);
+        }
     }
     return wins.empty() ? "Aktiv, keine Überschneidung" : wins;
 }
