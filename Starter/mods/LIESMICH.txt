@@ -1,0 +1,30 @@
+Mods für die Schicksalsklinge (Probefassung)
+
+Jede Mod ist ein eigener Ordner. Der Ordnername darf nur Kleinbuchstaben, Ziffern, _ und - enthalten.
+An, aus und die Reihenfolge stellst du im Starter unter "Mods ..." ein.
+
+  meine_mod\
+    mod.json                 Name und Beschreibung (muss da sein)
+    texte\TEXT.LTX.txt       einzelne Texte ändern, je Zeile: Nummer = neuer Text
+    dateien\COMPASS          eine ganze Datei aus SCHICK.DAT ersetzen
+
+mod.json:
+  {
+    "name": "Meine Mod",
+    "version": "1.0",
+    "autor": "Dein Name",
+    "beschreibung": "Was sie macht.",
+    "braucht": ["andere_mod"],
+    "passt_nicht_zu": ["noch_eine"]
+  }
+"braucht" und "passt_nicht_zu" können wegfallen. Mit "schalter" kann eine Mod Code einschalten,
+der schon im Spiel steckt, siehe sofort_klicken.
+
+Regeln:
+- Ändern zwei Mods dasselbe, gewinnt die untere in der Liste.
+- Eine ersetzte Datei darf nicht größer sein als das Original.
+- Platzhalter wie %s und %d müssen im neuen Text genauso vorkommen wie im alten.
+- Karten und Figuren (Stadtpläne, Dungeons, NSCs) lassen sich nicht ersetzen, weil sie in den Spielstand wandern.
+- Keine Originaldateien weitergeben, nur selbst Gemachtes.
+
+Was beim letzten Start geladen oder abgelehnt wurde, steht in protokoll.txt.

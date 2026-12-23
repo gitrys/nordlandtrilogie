@@ -30,6 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <map>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -297,6 +299,7 @@ struct GameCatalogEntry {
     bool        chosen_drehen;      /* Fluessig drehen (Schicksalsklinge), Standard: true -> DSA_DREHEN=1/0 */
     bool        chosen_vollbild;
     std::map<std::string, std::string> chosen_extras;  /* id aus extras.json -> Wert, nur was vom Standard abweicht */
+    std::vector<std::pair<std::string, bool> > chosen_mods;  /* Ordnername -> aktiv, in Ladereihenfolge */
     std::string custom_spielpfad;
     std::string custom_port_ordner;
 
@@ -393,6 +396,9 @@ static bool        g_help_active      = false;
 static bool        g_extras_active    = false;
 static int         g_extras_focus     = 0;
 static int         g_extras_scroll    = 0;
+static bool        g_mods_active      = false;
+static int         g_mods_focus       = 0;
+static int         g_mods_scroll      = 0;
 static bool        g_fp_active        = false;
 static int         g_fp_game_idx      = 0;
 static std::string g_status_msg;
@@ -796,6 +802,232 @@ static void load_extras_json(const std::string &json_path) {
     }
 }
 
+/* Mods (Probefassung): jeder Ordner mods\<id> mit einer mod.json ist eine Mod, vorerst nur fuer die Schicksalsklinge.
+ *   dateien\COMPASS       ersetzt die ganze Datei aus SCHICK.DAT
+ *   texte\TEXT.LTX.txt    ersetzt einzelne Texte, je Zeile "Nummer = neuer Text"
+ *   "schalter"            schaltet Code ein, der schon im Spiel steckt (nur DSA_EXTRA_...)
+ * Geladen wird von oben nach unten, bei Ueberschneidungen gewinnt die untere Mod. Das Mischen macht das Spiel selbst
+ * (dsa_mods.h), der Starter uebergibt nur DSA_MODS und DSA_MODS_DIR und sagt vorher, wer gewinnt. */
+struct ModEntry {
+    std::string id, name, version, autor, beschreibung;
+    std::vector<std::string> braucht;             /* ids, die aktiv sein muessen */
+    std::vector<std::string> passt_nicht_zu;      /* ids, gilt in beide Richtungen */
+    std::map<std::string, std::string> schalter;
+    std::set<std::string> dateien;                /* "COMPASS" */
+    std::set<std::string> einzeln;                /* "TEXT.LTX Nr. 5", "DSA_EXTRA_..." */
+};
+
+static std::map<std::string, ModEntry> g_mods;    /* id -> Mod */
+
+static bool is_valid_mod_id(const std::string &id) {
+    if (id.empty() || id.size() > 40) return false;
+    for (size_t i = 0; i < id.size(); ++i) {
+        unsigned char c = (unsigned char)id[i];
+        if (!(islower(c) || isdigit(c) || c == '_' || c == '-') || c >= 0x80) return false;
+    }
+    return true;
+}
+
+static bool read_small_file(const std::string &path, std::string &out) {
+    out.clear();
+    FILE *fp = fopen(utf8_to_win1252(path).c_str(), "rb");
+    if (!fp) return false;
+    char buf[4096];
+    size_t n;
+    while (out.size() < 1024 * 1024 && (n = fread(buf, 1, sizeof(buf), fp)) > 0) out.append(buf, n);
+    fclose(fp);
+    return true;
+}
+
+static std::vector<std::string> list_dir_win(const std::string &dir, bool want_dirs) {
+    std::vector<std::string> names;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(utf8_to_win1252(join_path(dir, "*")).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return names;
+    do {
+        bool is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (is_dir == want_dirs && fd.cFileName[0] != '.') names.push_back(fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+static std::string upper_ascii(std::string s) {
+    for (size_t i = 0; i < s.size(); ++i) s[i] = (char)toupper((unsigned char)s[i]);
+    return s;
+}
+
+static bool load_mod(const std::string &dir, ModEntry &m) {
+    std::string json;
+    if (!read_small_file(join_path(dir, "mod.json"), json)) return false;
+    const char *p = json.c_str();
+    if (json.compare(0, 3, "\xEF\xBB\xBF") == 0) p += 3;
+    skip_ws(p);
+    if (*p != '{') return false;
+    ++p;
+    while (*p) {
+        skip_ws(p);
+        if (*p == '}') break;
+        if (*p != '"') return false;
+        std::string key = parse_json_string(p);
+        skip_ws(p);
+        if (*p == ':') ++p;
+        skip_ws(p);
+        if (*p == '[' && (key == "braucht" || key == "passt_nicht_zu")) {
+            ++p;
+            while (*p) {
+                skip_ws(p);
+                if (*p == ']') { ++p; break; }
+                if (*p == '"') (key == "braucht" ? m.braucht : m.passt_nicht_zu).push_back(parse_json_string(p));
+                else skip_json_value(p);
+                skip_ws(p);
+                if (*p == ',') ++p;
+            }
+        }
+        else if (*p == '{' && key == "schalter") {
+            std::map<std::string, std::string> all = parse_flat_json_object(p);
+            for (std::map<std::string, std::string>::const_iterator it = all.begin(); it != all.end(); ++it) {
+                /* Wie bei den Extras: eine Mod darf keine anderen Einstellungen ueberschreiben */
+                if (it->first.compare(0, 10, "DSA_EXTRA_") != 0 || it->first.find('=') != std::string::npos) continue;
+                m.schalter.insert(*it);
+                m.einzeln.insert(it->first);
+            }
+        }
+        else if (*p != '"') skip_json_value(p);
+        else if (key == "name") m.name = parse_json_string(p);
+        else if (key == "version") m.version = parse_json_string(p);
+        else if (key == "autor") m.autor = parse_json_string(p);
+        else if (key == "beschreibung") m.beschreibung = parse_json_string(p);
+        else skip_json_value(p);
+        skip_ws(p);
+        if (*p == ',') ++p;
+    }
+    if (m.name.empty()) return false;
+
+    std::vector<std::string> files = list_dir_win(join_path(dir, "dateien"), false);
+    for (size_t i = 0; i < files.size(); ++i) m.dateien.insert(upper_ascii(files[i]));
+    files = list_dir_win(join_path(dir, "texte"), false);
+    for (size_t i = 0; i < files.size(); ++i) {
+        std::string name = upper_ascii(files[i]), content;
+        if (name.size() <= 4 || name.compare(name.size() - 4, 4, ".TXT") != 0) continue;
+        name.erase(name.size() - 4);
+        read_small_file(join_path(join_path(dir, "texte"), files[i]), content);
+        for (size_t pos = 0; pos < content.size(); ) {
+            size_t end = content.find('\n', pos);
+            if (end == std::string::npos) end = content.size();
+            std::string line = content.substr(pos, end - pos);
+            pos = end + 1;
+            char *rest = NULL;
+            long nr = strtol(line.c_str(), &rest, 10);
+            if (rest == line.c_str()) continue;
+            while (*rest == ' ') ++rest;
+            if (*rest == '=') m.einzeln.insert(name + " Nr. " + std::to_string(nr));
+        }
+    }
+    return true;
+}
+
+static std::string mods_dir(void) { return join_path(g_starter_dir, "mods"); }
+
+/* Liest den Mod-Ordner neu. Reihenfolge und Haken bleiben, neue Mods kommen ausgeschaltet ans Ende. */
+static void scan_mods(GameCatalogEntry &g) {
+    g_mods.clear();
+    if (g.teil != 1) return;
+    std::vector<std::string> dirs = list_dir_win(mods_dir(), true);
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        ModEntry m;
+        m.id = dirs[i];
+        if (is_valid_mod_id(m.id) && load_mod(join_path(mods_dir(), m.id), m)) g_mods[m.id] = m;
+    }
+    std::vector<std::pair<std::string, bool> > list;
+    std::set<std::string> seen;
+    for (size_t i = 0; i < g.chosen_mods.size(); ++i) {
+        if (g_mods.count(g.chosen_mods[i].first) && seen.insert(g.chosen_mods[i].first).second) list.push_back(g.chosen_mods[i]);
+    }
+    for (std::map<std::string, ModEntry>::const_iterator it = g_mods.begin(); it != g_mods.end(); ++it) {
+        if (seen.insert(it->first).second) list.push_back(std::make_pair(it->first, false));
+    }
+    g.chosen_mods = list;
+}
+
+static bool is_mod_on(const GameCatalogEntry &g, const std::string &id) {
+    for (size_t i = 0; i < g.chosen_mods.size(); ++i) {
+        if (g.chosen_mods[i].first == id) return g.chosen_mods[i].second;
+    }
+    return false;
+}
+
+static std::string mod_label(const std::string &id) {
+    std::map<std::string, ModEntry>::const_iterator it = g_mods.find(id);
+    return "»" + (it == g_mods.end() ? id : it->second.name) + "«";
+}
+
+/* Darf die Mod mit den gerade aktiven zusammen laufen? Sonst steht in why der Grund. */
+static bool is_mod_allowed(const GameCatalogEntry &g, const std::string &id, std::string &why) {
+    const ModEntry &m = g_mods[id];
+    for (size_t i = 0; i < m.braucht.size(); ++i) {
+        if (is_mod_on(g, m.braucht[i])) continue;
+        why = "Braucht " + mod_label(m.braucht[i]) + (g_mods.count(m.braucht[i]) ? ", die Mod ist aus" : ", die Mod fehlt");
+        return false;
+    }
+    for (size_t i = 0; i < g.chosen_mods.size(); ++i) {
+        const std::string &other = g.chosen_mods[i].first;
+        if (!g.chosen_mods[i].second || other == id) continue;
+        const std::vector<std::string> &a = m.passt_nicht_zu, &b = g_mods[other].passt_nicht_zu;
+        if (std::find(a.begin(), a.end(), other) != a.end() || std::find(b.begin(), b.end(), id) != b.end()) {
+            why = "Passt nicht zu " + mod_label(other);
+            return false;
+        }
+    }
+    return true;
+}
+
+static std::vector<std::string> mods_to_load(const GameCatalogEntry &g) {
+    std::vector<std::string> ids;
+    std::string why;
+    for (size_t i = 0; i < g.chosen_mods.size(); ++i) {
+        const std::string &id = g.chosen_mods[i].first;
+        if (g.chosen_mods[i].second && g_mods.count(id) && is_mod_allowed(g, id, why)) ids.push_back(id);
+    }
+    return ids;
+}
+
+/* Was die spaetere Mod von der frueheren ueberschreibt */
+static std::vector<std::string> mod_overlap(const ModEntry &earlier, const ModEntry &later) {
+    std::vector<std::string> out;
+    for (std::set<std::string>::const_iterator it = earlier.dateien.begin(); it != earlier.dateien.end(); ++it) {
+        if (later.dateien.count(*it)) out.push_back(*it);
+    }
+    for (std::set<std::string>::const_iterator it = earlier.einzeln.begin(); it != earlier.einzeln.end(); ++it) {
+        if (later.einzeln.count(*it) || later.dateien.count(it->substr(0, it->find(" Nr. ")))) out.push_back(*it);
+    }
+    return out;
+}
+
+/* Statuszeile einer Mod. level: 0 = ruhig, 1 = wird teilweise ueberstimmt, 2 = laeuft nicht */
+static std::string mod_status(const GameCatalogEntry &g, const std::string &id, int &level) {
+    std::string why;
+    level = 0;
+    if (!is_mod_allowed(g, id, why)) { level = 2; return why; }
+    if (!is_mod_on(g, id)) return "Aus";
+    std::vector<std::string> ids = mods_to_load(g);
+    size_t me = std::find(ids.begin(), ids.end(), id) - ids.begin();
+    std::string wins;
+    for (size_t i = ids.size(); i-- > 0; ) {
+        if (i == me) continue;
+        std::vector<std::string> o = (i > me) ? mod_overlap(g_mods[id], g_mods[ids[i]]) : mod_overlap(g_mods[ids[i]], g_mods[id]);
+        if (o.empty()) continue;
+        std::string what = o[0] + (o.size() > 1 ? " und " + std::to_string(o.size() - 1) + " weitere" : "");
+        if (i > me) {
+            level = 1;
+            return "Überschneidung bei " + what + ": " + mod_label(ids[i]) + " steht weiter unten und gewinnt";
+        }
+        if (wins.empty()) wins = "Aktiv, gewinnt bei " + what + " gegen " + mod_label(ids[i]);
+    }
+    return wins.empty() ? "Aktiv, keine Überschneidung" : wins;
+}
+
 static std::vector<int> extras_for_game(const GameCatalogEntry &g) {
     std::vector<int> idx;
     for (size_t i = 0; i < g_extras.size(); ++i) {
@@ -974,6 +1206,16 @@ static void load_einstellungen_ini(void) {
                     }
                     else if (_stricmp(k.c_str(), "port_ordner") == 0) g.custom_port_ordner = v;
                     else if (k.compare(0, 6, "extra_") == 0 && !v.empty()) g.chosen_extras[k.substr(6)] = v;
+                    else if (g.teil == 1 && k == "mods") {
+                        /* mods=+aktiv;-inaktiv in Ladereihenfolge */
+                        g.chosen_mods.clear();
+                        std::istringstream list(v);
+                        std::string item;
+                        while (std::getline(list, item, ';')) {
+                            if (item.size() > 1 && is_valid_mod_id(item.substr(1)))
+                                g.chosen_mods.push_back(std::make_pair(item.substr(1), item[0] == '+'));
+                        }
+                    }
                 }
             }
         }
@@ -1029,6 +1271,13 @@ static void write_one_ini(const std::string &ini_path) {
         }
         for (std::map<std::string, std::string>::const_iterator it = g.chosen_extras.begin(); it != g.chosen_extras.end(); ++it) {
             fprintf(fp, "extra_%s=%s\n", it->first.c_str(), it->second.c_str());
+        }
+        if (!g.chosen_mods.empty()) {
+            fprintf(fp, "mods=");
+            for (size_t m = 0; m < g.chosen_mods.size(); ++m) {
+                fprintf(fp, "%s%c%s", m ? ";" : "", g.chosen_mods[m].second ? '+' : '-', g.chosen_mods[m].first.c_str());
+            }
+            fprintf(fp, "\n");
         }
         if (!g.custom_spielpfad.empty() && g.custom_spielpfad != "-" &&
             _stricmp(g.custom_spielpfad.c_str(), "keiner") != 0 &&
@@ -3924,10 +4173,12 @@ static SDL_Rect extras_button_rect(const GameCatalogEntry &g) {
     return r;
 }
 
+static const SDL_Rect MODS_BUTTON = { 400, 514, 142, 22 };
+
 static void render_screen_settings(void) {
     if (g_selected_game < 0 || g_selected_game >= (int)g_games.size()) return;
     const GameCatalogEntry &g = g_games[g_selected_game];
-    bool bg_hover = (!g_help_active && !g_modal_active && !g_extras_active);
+    bool bg_hover = (!g_help_active && !g_modal_active && !g_extras_active && !g_mods_active);
     std::string active_tooltip;
 
     char sub_buf[200];
@@ -4094,6 +4345,16 @@ static void render_screen_settings(void) {
     if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, ex.x, ex.y, ex.w, ex.h)) {
         active_tooltip = extras.empty() ? "Für dieses Spiel gibt es noch keine Extras."
                                         : "Kleine Zusätze einzeln ankreuzen, unabhängig von der Fix-Stufe (nur Windows)";
+    }
+    if (g.teil == 1) {
+        size_t mods_on = mods_to_load(g).size();
+        char mods_lbl[64];
+        if (mods_on > 0) snprintf(mods_lbl, sizeof(mods_lbl), "Mods \xE2\x80\xA6 (%d an) [N]", (int)mods_on);
+        else snprintf(mods_lbl, sizeof(mods_lbl), "Mods \xE2\x80\xA6 [N]");
+        const SDL_Rect &mb = MODS_BUTTON;
+        draw_button(mb.x, mb.y, mb.w, mb.h, mods_lbl, mods_on > 0, true, false, bg_hover, FONT_13);
+        if (bg_hover && point_in_rect(g_mouse_x, g_mouse_y, mb.x, mb.y, mb.w, mb.h))
+            active_tooltip = "Eigene Grafiken und Texte aus dem Ordner »mods« laden und sortieren (nur Windows)";
     }
 
     /* Untere Aktionsleiste mit allen drei Wegen */
@@ -5002,6 +5263,171 @@ static void handle_extras_keydown(int vk, char ch) {
     }
 }
 
+static std::string clip_text_px_right(const std::string &s, int max_px, int font_idx);
+
+/* =========================================================================
+ * 8d. Fenster "Mods": an/aus, Reihenfolge und Ueberschneidungen. Masse wie beim Fenster "Extras".
+ * ========================================================================= */
+struct ModRow {
+    int y, h;
+    std::vector<std::string> lines;
+};
+
+/* Die Hoehe haengt nur von der Beschreibung ab. Die Statuszeile hat immer ihren Platz, damit beim Ankreuzen nichts springt. */
+static std::vector<ModRow> layout_mods(const GameCatalogEntry &g) {
+    std::vector<ModRow> rows;
+    int y = 0;
+    for (size_t i = 0; i < g.chosen_mods.size(); ++i) {
+        ModRow row;
+        row.lines = wrap_text_to_lines(g_mods[g.chosen_mods[i].first].beschreibung, EXTRAS_LIST_W - 56 - 80, FONT_13);
+        row.y = y;
+        row.h = 36 + (int)row.lines.size() * 18 + 26;
+        y += row.h + 6;
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+static SDL_Rect mod_arrow_rect(const ModRow &row, bool down) {
+    SDL_Rect r;
+    r.x = EXTRAS_LIST_X + EXTRAS_LIST_W - (down ? 42 : 78);
+    r.y = EXTRAS_LIST_Y + row.y - g_mods_scroll + 10;
+    r.w = 32;
+    r.h = 28;
+    return r;
+}
+
+static void clamp_mods_scroll(const std::vector<ModRow> &rows) {
+    int max_sc = (rows.empty() ? 0 : rows.back().y + rows.back().h) - EXTRAS_LIST_H;
+    if (g_mods_scroll > max_sc) g_mods_scroll = max_sc;
+    if (g_mods_scroll < 0) g_mods_scroll = 0;
+}
+
+static void open_mods_window(void) {
+    GameCatalogEntry &g = g_games[g_selected_game];
+    if (g.teil != 1) return;
+    scan_mods(g);
+    g_mods_active = true;
+    g_mods_focus  = 0;
+    g_mods_scroll = 0;
+}
+
+static void render_mods_overlay(void) {
+    const GameCatalogEntry &g = g_games[g_selected_game];
+    std::vector<ModRow> rows = layout_mods(g);
+    clamp_mods_scroll(rows);
+
+    darken_framebuffer(105);
+    fill_rect(EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H, 0xFF181F2Du);
+    draw_border_1px(EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H, 0xFF5AA9E6u);
+    draw_text(EXTRAS_X + 22, EXTRAS_Y + 14, (g.name + " \xE2\x80\x93 Mods").c_str(), 0xFFE3A63Au, FONT_23_BOLD, false);
+    draw_text(EXTRAS_X + 22, EXTRAS_Y + 54, "Geladen wird von oben nach unten. Ändern zwei Mods dasselbe, gewinnt die untere.",
+              0xFF9AA3B2u, FONT_13, false);
+
+    set_clip_rect(EXTRAS_LIST_X, EXTRAS_LIST_Y, EXTRAS_LIST_W, EXTRAS_LIST_H);
+    if (rows.empty()) draw_text(EXTRAS_LIST_X, EXTRAS_LIST_Y + 8, "Im Ordner »mods« neben dem Starter liegt noch keine Mod.", 0xFFE6E9EFu, FONT_14, false);
+    bool in_list = point_in_rect(g_mouse_x, g_mouse_y, EXTRAS_LIST_X, EXTRAS_LIST_Y, EXTRAS_LIST_W, EXTRAS_LIST_H);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const ModEntry &m = g_mods[g.chosen_mods[i].first];
+        const bool on = g.chosen_mods[i].second;
+        int y = EXTRAS_LIST_Y + rows[i].y - g_mods_scroll;
+        bool hov = in_list && point_in_rect(g_mouse_x, g_mouse_y, EXTRAS_LIST_X, y, EXTRAS_LIST_W, rows[i].h);
+        int level = 0;
+        std::string status = mod_status(g, m.id, level);
+        fill_rect(EXTRAS_LIST_X, y, EXTRAS_LIST_W, rows[i].h, hov ? 0xFF283248u : 0xFF1F2738u);
+        draw_border_1px(EXTRAS_LIST_X, y, EXTRAS_LIST_W, rows[i].h, (int)i == g_mods_focus ? 0xFF4A5568u : 0xFF263042u);
+        draw_checkbox_16(EXTRAS_LIST_X + 14, y + 11, on, hov, level == 2);
+        draw_text(EXTRAS_LIST_X + 42, y + 9, m.name.c_str(), level == 2 ? 0xFF8A94A6u : 0xFFE6E9EFu, FONT_15_SEMI, false);
+        std::string info = m.version + (m.autor.empty() ? "" : " von " + m.autor);
+        draw_text(EXTRAS_LIST_X + 42 + text_width_px(m.name.c_str(), FONT_15_SEMI) + 12, y + 11, info.c_str(), 0xFF6F7A8Du, FONT_12, false);
+        for (size_t l = 0; l < rows[i].lines.size(); ++l) {
+            draw_text(EXTRAS_LIST_X + 42, y + 32 + (int)l * 18, rows[i].lines[l].c_str(), 0xFF9AA3B2u, FONT_13, false);
+        }
+        draw_text(EXTRAS_LIST_X + 42, y + rows[i].h - 25, clip_text_px_right(status, EXTRAS_LIST_W - 56, FONT_13).c_str(),
+                  level == 2 ? 0xFFFF9090u : level == 1 ? 0xFFE3A63Au : on ? 0xFF6CCB8Bu : 0xFF6F7A8Du, FONT_13, false);
+        SDL_Rect up = mod_arrow_rect(rows[i], false), down = mod_arrow_rect(rows[i], true);
+        draw_button(up.x, up.y, up.w, up.h, "↑", false, i > 0, false, in_list, FONT_15);
+        draw_button(down.x, down.y, down.w, down.h, "↓", false, i + 1 < rows.size(), false, in_list, FONT_15);
+    }
+    reset_clip_rect();
+
+    int content_h = rows.empty() ? 0 : rows.back().y + rows.back().h;
+    if (content_h > EXTRAS_LIST_H) {
+        int sb_x = EXTRAS_X + EXTRAS_W - 24;
+        int thumb_h = std::max(28, EXTRAS_LIST_H * EXTRAS_LIST_H / content_h);
+        int thumb_y = EXTRAS_LIST_Y + g_mods_scroll * (EXTRAS_LIST_H - thumb_h) / (content_h - EXTRAS_LIST_H);
+        fill_rect(sb_x, EXTRAS_LIST_Y, 8, EXTRAS_LIST_H, 0xFF121722u);
+        fill_rect(sb_x, thumb_y, 8, thumb_h, 0xFF3A475Cu);
+    }
+
+    draw_text(EXTRAS_X + 22, EXTRAS_CLOSE_Y + 9, "[Leertaste] an/aus  ·  [Bild ↑/↓] verschieben", 0xFF8A94A6u, FONT_12, false);
+    draw_button(EXTRAS_CLOSE_X - 158, EXTRAS_CLOSE_Y, 150, EXTRAS_CLOSE_H, "Mod-Ordner …", false, true, false, true, FONT_14);
+    draw_button(EXTRAS_CLOSE_X, EXTRAS_CLOSE_Y, EXTRAS_CLOSE_W, EXTRAS_CLOSE_H, "Fertig (Enter)", false, true, true, true, FONT_14);
+}
+
+static void toggle_mod(int i) {
+    GameCatalogEntry &g = g_games[g_selected_game];
+    std::string why;
+    /* Ausschalten geht immer, einschalten nur, wenn nichts dagegen spricht */
+    if (!g.chosen_mods[i].second && !is_mod_allowed(g, g.chosen_mods[i].first, why)) return;
+    g.chosen_mods[i].second = !g.chosen_mods[i].second;
+    save_einstellungen_ini();
+}
+
+static void move_mod(int i, int step) {
+    GameCatalogEntry &g = g_games[g_selected_game];
+    int to = i + step;
+    if (i < 0 || to < 0 || i >= (int)g.chosen_mods.size() || to >= (int)g.chosen_mods.size()) return;
+    std::swap(g.chosen_mods[i], g.chosen_mods[to]);
+    g_mods_focus = to;
+    save_einstellungen_ini();
+}
+
+static void handle_mods_click(int mx, int my) {
+    if (!point_in_rect(mx, my, EXTRAS_X, EXTRAS_Y, EXTRAS_W, EXTRAS_H) ||
+        point_in_rect(mx, my, EXTRAS_CLOSE_X, EXTRAS_CLOSE_Y, EXTRAS_CLOSE_W, EXTRAS_CLOSE_H)) {
+        g_mods_active = false;
+        return;
+    }
+    if (point_in_rect(mx, my, EXTRAS_CLOSE_X - 158, EXTRAS_CLOSE_Y, 150, EXTRAS_CLOSE_H)) {
+        mkdir_recursive_win(mods_dir());
+        ShellExecuteA(NULL, "open", utf8_to_win1252(mods_dir()).c_str(), NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
+    if (!point_in_rect(mx, my, EXTRAS_LIST_X, EXTRAS_LIST_Y, EXTRAS_LIST_W, EXTRAS_LIST_H)) return;
+    std::vector<ModRow> rows = layout_mods(g_games[g_selected_game]);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        if (!point_in_rect(mx, my, EXTRAS_LIST_X, EXTRAS_LIST_Y + rows[i].y - g_mods_scroll, EXTRAS_LIST_W, rows[i].h)) continue;
+        SDL_Rect up = mod_arrow_rect(rows[i], false), down = mod_arrow_rect(rows[i], true);
+        g_mods_focus = (int)i;
+        if (point_in_rect(mx, my, up.x, up.y, up.w, up.h)) move_mod((int)i, -1);
+        else if (point_in_rect(mx, my, down.x, down.y, down.w, down.h)) move_mod((int)i, 1);
+        else toggle_mod((int)i);
+        return;
+    }
+}
+
+static void handle_mods_wheel(int wheel_y) {
+    g_mods_scroll -= wheel_y * 44;
+    clamp_mods_scroll(layout_mods(g_games[g_selected_game]));
+}
+
+static void handle_mods_keydown(int vk, char ch) {
+    int count = (int)g_games[g_selected_game].chosen_mods.size();
+    if (vk == VK_ESCAPE || vk == VK_RETURN || ch == 'N') { g_mods_active = false; return; }
+    if (vk == VK_SPACE && g_mods_focus < count) toggle_mod(g_mods_focus);
+    else if (vk == VK_PRIOR) move_mod(g_mods_focus, -1);
+    else if (vk == VK_NEXT) move_mod(g_mods_focus, 1);
+    else if (vk == VK_UP && g_mods_focus > 0) --g_mods_focus;
+    else if (vk == VK_DOWN && g_mods_focus + 1 < count) ++g_mods_focus;
+    std::vector<ModRow> rows = layout_mods(g_games[g_selected_game]);
+    if (g_mods_focus < count) {
+        const ModRow &r = rows[g_mods_focus];
+        if (r.y < g_mods_scroll) g_mods_scroll = r.y;
+        if (r.y + r.h > g_mods_scroll + EXTRAS_LIST_H) g_mods_scroll = r.y + r.h - EXTRAS_LIST_H;
+    }
+}
+
 static void darken_framebuffer(int keep_factor_256) {
     for (int i = 0; i < g_fb_w * g_fb_h; ++i) {
         uint32_t c = g_fb[i];
@@ -5012,7 +5438,7 @@ static void darken_framebuffer(int keep_factor_256) {
     }
 }
 
-static std::string clip_text_px_right(const std::string &s, int max_px, int font_idx = FONT_14) {
+static std::string clip_text_px_right(const std::string &s, int max_px, int font_idx) {
     if (text_width_px(s.c_str(), font_idx) <= max_px) return s;
     std::string cur = s;
     while (!cur.empty()) {
@@ -5793,6 +6219,8 @@ static void render_frame(void) {
         render_modal_dialog();
     } else if (g_extras_active) {
         render_extras_overlay();
+    } else if (g_mods_active) {
+        render_mods_overlay();
     }
     present_framebuffer();
 }
@@ -6755,6 +7183,23 @@ static int launch_selected_game(
         extras_env_before.push_back(v ? v : "");
         _putenv((x.schalter + "=" + utf8_to_win1252(extra_value(g, x))).c_str());
     }
+    /* Mods nach den Extras: schaltet eine Mod etwas ein, gilt das auch, wenn das Extra aus ist. */
+    scan_mods(g);
+    std::map<std::string, std::string> mods_env;
+    std::vector<std::string> mod_ids = mods_to_load(g);
+    mods_env["DSA_MODS_DIR"] = full_win_path(mods_dir());
+    for (size_t i = 0; i < mod_ids.size(); ++i) {
+        const ModEntry &m = g_mods[mod_ids[i]];
+        mods_env["DSA_MODS"] += (i ? ";" : "") + mod_ids[i];
+        for (std::map<std::string, std::string>::const_iterator it = m.schalter.begin(); it != m.schalter.end(); ++it) mods_env[it->first] = it->second;
+    }
+    if (mod_ids.empty()) mods_env.clear();
+    for (std::map<std::string, std::string>::iterator it = mods_env.begin(); it != mods_env.end(); ++it) {
+        const char *v = getenv(it->first.c_str());
+        std::string before = v ? v : "";
+        _putenv((it->first + "=" + it->second).c_str());
+        it->second = before;
+    }
     if (wait_for_exit && timeout_ms > 0) {
         char wd_buf[64];
         snprintf(wd_buf, sizeof(wd_buf), "DSA_WATCHDOG_MS=%lu", (unsigned long)timeout_ms);
@@ -6829,6 +7274,9 @@ static int launch_selected_game(
         _putenv(("DSA_CUE=" + s_initial_env_cue).c_str());
         _putenv(("DSA_MUSIC=" + s_initial_env_musik).c_str());
         _putenv(("DSA_WSAD=" + s_initial_env_wsad).c_str());
+    }
+    for (std::map<std::string, std::string>::const_iterator it = mods_env.begin(); it != mods_env.end(); ++it) {
+        _putenv((it->first + "=" + it->second).c_str());
     }
     for (size_t i = 0; i < extras.size(); ++i) {
         _putenv((g_extras[extras[i]].schalter + "=" + extras_env_before[i]).c_str());
@@ -7912,6 +8360,10 @@ static void handle_mouse_click(int mx, int my, bool &running) {
         handle_extras_click(mx, my);
         return;
     }
+    if (g_mods_active && !g_help_active && !g_modal_active) {
+        handle_mods_click(mx, my);
+        return;
+    }
 
     /* Header-Knopf "Hilfe (F1)" */
     if (point_in_rect(mx, my, HDR_HELP_X, HDR_HELP_Y, HDR_HELP_W, HDR_HELP_H)) {
@@ -8289,6 +8741,10 @@ static void handle_mouse_click(int mx, int my, bool &running) {
             open_extras_window();
             return;
         }
+        if (g.teil == 1 && point_in_rect(mx, my, MODS_BUTTON.x, MODS_BUTTON.y, MODS_BUTTON.w, MODS_BUTTON.h)) {
+            open_mods_window();
+            return;
+        }
 
         /* Fusszeile: "< Übersicht (Esc)" */
         if (point_in_rect(mx, my, 24, 594, 180, 36)) {
@@ -8338,6 +8794,10 @@ static void handle_keydown(const SDL_KeyboardEvent &kev, bool &running) {
     }
     if (g_extras_active && !g_help_active && !g_modal_active) {
         handle_extras_keydown(vk, ch);
+        return;
+    }
+    if (g_mods_active && !g_help_active && !g_modal_active) {
+        handle_mods_keydown(vk, ch);
         return;
     }
 
@@ -8675,6 +9135,10 @@ static void handle_keydown(const SDL_KeyboardEvent &kev, bool &running) {
             open_extras_window();
             return;
         }
+        if (ch == 'N' && g.teil == 1) {
+            open_mods_window();
+            return;
+        }
         if (ch == 'O') {
             g_settings_row = 5;
             std::string picked = browse_for_gamedir_dialog(L("Spielordner wählen:", "Select game folder:"));
@@ -8784,6 +9248,7 @@ int main(int argc, char **argv) {
     }
 
     load_einstellungen_ini();
+    for (size_t i = 0; i < g_games.size(); ++i) scan_mods(g_games[i]);
     refresh_all_games();
     g_status_msg = "Tipp: Spielordner oder Archiv einfach ins Fenster ziehen! (F1=Hilfe, F5=Schnellstart)";
 
@@ -8857,6 +9322,9 @@ int main(int argc, char **argv) {
         } else if (a == "--show-extras") {
             g_screen = SCREEN_SETTINGS;
             open_extras_window();
+        } else if (a == "--show-mods") {
+            g_screen = SCREEN_SETTINGS;
+            open_mods_window();
         } else if (strncmp(a.c_str(), "--extra-", 8) == 0 && a.find('=') != std::string::npos) {
             size_t eq = a.find('=');
             for (size_t k = 0; k < g_extras.size(); ++k) {
@@ -9188,6 +9656,7 @@ int main(int argc, char **argv) {
                 handle_fanpatch_mouseup();
             } else if (ev.type == SDL_MOUSEWHEEL) {
                 if (g_extras_active && !g_help_active && !g_modal_active) handle_extras_wheel(ev.wheel.y);
+                else if (g_mods_active && !g_help_active && !g_modal_active) handle_mods_wheel(ev.wheel.y);
                 else handle_fanpatch_wheel(ev.wheel.y);
             } else if (ev.type == SDL_KEYDOWN) {
                 handle_keydown(ev.key, running);
