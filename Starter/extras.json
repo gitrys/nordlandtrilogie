@@ -63,6 +63,42 @@
         { "wert": "25", "name": "25 %" },
         { "wert": "10", "name": "10 %" }
       ]
+    },
+    {
+      "id": "klang",
+      "spiel": "schicksalsklinge",
+      "art": "auswahl",
+      "name": "Klang der Musik (Synth / GM)",
+      "beschreibung": "Gilt nur, wenn unter Musik »Synth / GM« gewählt ist. MT-32 und SoundFont gehen erst, wenn die Dateien unten gefunden werden.",
+      "schalter": "DSA_EXTRA_KLANG",
+      "werte": [
+        { "wert": "windows", "name": "Windows" },
+        { "wert": "soundfont", "name": "SoundFont", "braucht": "soundfont" },
+        { "wert": "mt32", "name": "Roland MT-32", "braucht": "mt32_roms" }
+      ]
+    },
+    {
+      "id": "mt32_roms",
+      "spiel": "schicksalsklinge",
+      "art": "pfad",
+      "name": "Ordner mit den MT-32-ROMs",
+      "beschreibung": "Der Ordner muss MT32_CONTROL.ROM und MT32_PCM.ROM enthalten.",
+      "schalter": "DSA_EXTRA_MT32_ROMS",
+      "standardpfad": "mt32-roms",
+      "dateien": [
+        { "name": "MT32_CONTROL.ROM", "groesse": 65536 },
+        { "name": "MT32_PCM.ROM", "groesse": 524288 }
+      ]
+    },
+    {
+      "id": "soundfont",
+      "spiel": "schicksalsklinge",
+      "art": "pfad",
+      "name": "SoundFont-Datei",
+      "beschreibung": "Eine .sf2-Datei, zum Beispiel GeneralUser GS.",
+      "schalter": "DSA_EXTRA_SOUNDFONT",
+      "endung": "sf2",
+      "standardpfad": "GeneralUser-GS.sf2"
     }
   ]
 }
